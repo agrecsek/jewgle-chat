@@ -1,6 +1,6 @@
 # Jewgle Chat
 
-Jewgle Chat is a private, invitation-only workspace for about 10 people. Share messages, screenshots, artwork, memes, GIFs, and files in General, Projects, group chats, or private direct messages. Membership, conversations, and attachments persist in Supabase.
+Jewgle Chat is a private, invitation-only workspace for about 10 people. Share messages, screenshots, artwork, memes, GIFs, and files in member-created spaces, group chats, or private direct messages. Membership, conversations, and attachments persist in Supabase.
 
 ## Run locally
 
@@ -13,7 +13,7 @@ npm run build
 npm run preview
 ```
 
-Without a Supabase connection, the application displays its sign-in page and setup status. The seeded database contains General and Projects with no initial messages.
+Without a Supabase connection, the application displays its sign-in page and setup status. A newly installed workspace starts without spaces.
 
 ## Verify
 
@@ -29,6 +29,7 @@ The standard suite runs the real migrations in PGlite against fixture Auth and S
 
 ## Use the workspace
 
+- Use **+** beside **Spaces** to create a space and invite current members. Space owners can manage their own space from its conversation settings.
 - Click **New chat** to start a direct message or select several people and name a group.
 - Send with Enter. Use Shift+Enter for a new line, **B** for bold, backticks for inline code, and **@** to select a member.
 - Paste or drop images into the composer, choose files, or use the camera control on mobile. Add individual captions or choose **Pixel art** to preserve hard edges.

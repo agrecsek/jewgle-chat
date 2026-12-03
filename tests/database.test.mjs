@@ -8,7 +8,7 @@ const migrations = new URL('../supabase/migrations/', import.meta.url)
 const accounts = Object.fromEntries(['admin','alice','bob','charlie','outsider','expired','unverified','banned'].map((name, index) => [name, 'd1b3dce0-81bd-42f1-9998-10b5aca3500' + index]))
 const messages = Object.fromEntries(['general','direct','reply','withFile','edit','delete'].map((name, index) => [name, '41b3dce0-81bd-42f1-9998-10b5aca3500' + index]))
 
-test('PostgreSQL migrations, role boundaries and messaging', async t => {
+async function setupDatabase(t, upgrade = true) {
   const db = await PGlite.create({ extensions: { pgcrypto } })
   t.after(async () => { await db.close() })
   await db.exec(`
@@ -28,7 +28,14 @@ test('PostgreSQL migrations, role boundaries and messaging', async t => {
     grant select,insert,update,delete on storage.objects to authenticated,anon,service_role;
     create publication supabase_realtime;
   `)
-  for (const file of (await readdir(migrations)).sort()) await db.exec(await readFile(new URL(file, migrations), 'utf8'))
+  for (const file of (await readdir(migrations)).sort()) {
+    if (upgrade || !file.endsWith('_member_spaces.sql')) await db.exec(await readFile(new URL(file, migrations), 'utf8'))
+  }
+  return db
+}
+
+test('PostgreSQL migrations, role boundaries and messaging', async t => {
+  const db = await setupDatabase(t)
   for (const [name, id] of Object.entries(accounts)) {
     await db.query('insert into auth.users values($1, now())', [id])
     await db.query('insert into auth.identities values($1,\'google\',$2,$3)', [id, 'google-' + name, JSON.stringify({
@@ -48,14 +55,14 @@ test('PostgreSQL migrations, role boundaries and messaging', async t => {
   const redeem = (name, code) => as(name, () => value('select redeem_invite($1)', [code]))
   let general, projects, direct, restricted, attachment
 
-  await t.test('bootstrap is server-only and seeds General and Projects', async () => {
+  await t.test('bootstrap is server-only and a fresh workspace starts without spaces', async () => {
     await assert.rejects(as('alice', () => rows('select private.bootstrap_admin($1)', [accounts.alice])), /permission denied/)
     await rows('select private.bootstrap_admin($1)', [accounts.admin])
     await assert.rejects(rows('select private.bootstrap_admin($1)', [accounts.bob]), /already exists/)
     assert.equal(await as('admin', () => value('select membership()')), 'admin')
-    const spaces = await as('admin', () => rows('select id,name from spaces order by name'))
-    assert.deepEqual(spaces.map(space => space.name), ['General', 'Projects'])
-    ;[general, projects] = spaces.map(space => space.id)
+    assert.deepEqual(await as('admin', () => rows('select id,name from spaces')), [])
+    general = await as('admin', () => value("select create_space('Photo club','#','Photo discussion',true)"))
+    projects = await as('admin', () => value("select create_space('Planning','✦','Share plans',true)"))
   })
 
   await t.test('verified Google accounts redeem a usage-limited invite and import profiles', async () => {
@@ -105,6 +112,58 @@ test('PostgreSQL migrations, role boundaries and messaging', async t => {
     await assert.rejects(as('alice', () => rows("select private.enroll($1,'admin')", [accounts.outsider])), /permission denied/)
     await as('alice', () => rows("select update_profile('Alice A.','Making art','away')"))
     assert.equal(await as('bob', () => value('select display_name from profiles where id=$1', [accounts.alice])), 'Alice A.')
+  })
+
+  await t.test('space owners manage their spaces without workspace administrator privileges', async () => {
+    await assert.rejects(as('', () => rows("select create_space('Anonymous','#','',false)")), /permission denied/)
+    await assert.rejects(as('outsider', () => rows("select create_space('Unauthorized','#','',false)")), /Membership required/)
+    await assert.rejects(as('alice', () => rows("select create_space('Invalid','#','',false,array[$1::uuid])", [accounts.outsider])), /Choose active workspace members/)
+    assert.deepEqual(await as('outsider', () => rows('select * from space_member_candidates()')), [])
+    const candidates = await as('alice', () => rows('select id from space_member_candidates()'))
+    assert.deepEqual(candidates.map(person => person.id).sort(), [accounts.admin, accounts.alice, accounts.bob, accounts.charlie].sort())
+
+    const room = await as('alice', () => value("select create_space('Hiking','^','Trail planning',true,array[$1::uuid])", [accounts.bob]))
+    const [space] = await as('bob', () => rows('select * from spaces where id=$1', [room]))
+    assert.equal(space.name, 'Hiking')
+    assert.equal(space.icon, '^')
+    assert.equal(space.description, 'Trail planning')
+    assert.deepEqual(await as('charlie', () => rows('select * from spaces where id=$1', [room])), [])
+    assert.equal(await as('alice', () => value('select created_by from conversations where id=$1', [room])), accounts.alice)
+    assert.equal(await as('alice', () => value('select membership()')), 'member')
+
+    for (const operation of ['update', 'archive', 'delete']) {
+      await assert.rejects(as('bob', () => rows("select manage_space($1,'Hijacked','#','',false,$2)", [room, operation])), /Space manager required/)
+    }
+    await assert.rejects(as('bob', () => rows('select change_space_member($1,$2,true)', [room, accounts.charlie])), /Space manager required/)
+    await assert.rejects(as('alice', () => rows('select change_space_member($1,$2,false)', [room, accounts.alice])), /owner cannot be removed/)
+    await assert.rejects(as('alice', () => rows('select change_space_member($1,$2,true)', [room, accounts.outsider])), /Active member required/)
+    await assert.rejects(as('alice', () => rows("update conversations set created_by=$1 where id=$2", [accounts.bob, room])), /permission denied/)
+    await assert.rejects(as('alice', () => rows("select create_invite(2,now()+interval '1 day')")), /Administrator required/)
+
+    const [post] = await as('alice', () => rows("select * from send_message(gen_random_uuid(),$1,'Original history')", [room]))
+    await as('alice', () => rows('select change_space_member($1,$2,true)', [room, accounts.charlie]))
+    await as('alice', () => rows('select change_space_member($1,$2,false)', [room, accounts.bob]))
+    assert.equal(await as('charlie', () => value('select body from messages where id=$1', [post.id])), 'Original history')
+    assert.deepEqual(await as('bob', () => rows('select * from messages where id=$1', [post.id])), [])
+
+    const { code } = await issue()
+    assert.equal(await redeem('banned', code), 'member')
+    assert.equal(await as('banned', () => value('select count(*)::int from space_members where conversation_id=$1 and user_id=$2', [room, accounts.banned])), 1)
+
+    await as('admin', () => rows("select manage_space($1,'Trail club','^','Routes',false,'update')", [room]))
+    assert.equal(await as('alice', () => value('select name from spaces where id=$1', [room])), 'Trail club')
+    assert.deepEqual(await as('admin', () => rows('select * from messages where id=$1', [post.id])), [])
+    await as('alice', () => rows("select manage_space($1,null,null,null,false,'archive')", [room]))
+    await assert.rejects(as('alice', () => rows("select send_message(gen_random_uuid(),$1,'Archived')", [room])), /unavailable/)
+    await as('alice', () => rows("select manage_space($1,null,null,null,false,'restore')", [room]))
+    assert.equal(await as('alice', () => value('select archived_at from conversations where id=$1', [room])), null)
+    await as('alice', () => rows("select manage_space($1,null,null,null,false,'delete')", [room]))
+    assert.deepEqual(await as('alice', () => rows('select * from spaces where id=$1', [room])), [])
+    assert.deepEqual(await as('charlie', () => rows('select * from messages where id=$1', [post.id])), [])
+    assert.equal(await value('select body from messages where id=$1', [post.id]), 'Original history')
+
+    await as('admin', () => rows("select admin_member($1,'ban')", [accounts.banned]))
+    await assert.rejects(as('banned', () => rows("select create_space('Disabled','#','',false)")), /Membership required/)
   })
 
   await t.test('private direct and restricted-space messages are invisible to nonparticipants and search', async () => {
@@ -212,4 +271,57 @@ test('PostgreSQL migrations, role boundaries and messaging', async t => {
     assert.deepEqual(await as('alice', () => rows('select * from messages where conversation_id=$1', [restricted])), [])
     assert.deepEqual(await as('alice', () => rows('select * from conversation_typing where conversation_id=$1', [restricted])), [])
   })
+})
+
+test('legacy seed retirement preserves history, files, user spaces and direct messages', async t => {
+  const db = await setupDatabase(t, false)
+  await db.exec(`
+    with defaults(name,description,icon) as (values
+      ('General','The place for everyday conversations.','#'),('Projects','Share ideas and work in progress.','✦')),
+    rooms as (insert into public.conversations(kind,title) select 'space',name from defaults returning id,title)
+    insert into public.spaces select rooms.id,defaults.name,defaults.description,defaults.icon,true from rooms join defaults on defaults.name=rooms.title;
+  `)
+  for (const name of ['admin','alice']) {
+    const id = accounts[name]
+    await db.query('insert into auth.users values($1,now())', [id])
+    await db.query("insert into auth.identities values($1,'google',$2,$3)", [id, 'legacy-' + name, JSON.stringify({ name, email_verified: true })])
+  }
+  await db.query('select private.bootstrap_admin($1)', [accounts.admin])
+  await db.query("select private.enroll($1,'member')", [accounts.alice])
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)", [accounts.admin])
+
+  const { id: original } = (await db.query("select id from spaces where name='General'")).rows[0]
+  await db.query("select manage_space($1,'Renamed by admin','#','Renamed description',false,'update')", [original])
+  const { id: another } = (await db.query("select manage_space(null,'General','#','User-created',false,'create') as id")).rows[0]
+  const { id: direct } = (await db.query('select start_conversation(array[$1::uuid],null) as id', [accounts.alice])).rows[0]
+  const { id: file, object_path: objectPath } = (await db.query("select * from reserve_upload($1,$2,'legacy.png',120)", [accounts.admin, original])).rows[0]
+  await db.query("insert into storage.objects values('jewgle-media',$1,$2)", [objectPath, '{"size":120,"mimetype":"image/png"}'])
+  const message = crypto.randomUUID()
+  await db.query("select send_message($1,$2,'Legacy history',null,array[$3::uuid])", [message, original, file])
+  await db.query("select send_message(gen_random_uuid(),$1,'Direct history')", [direct])
+
+  const upgradeSql = await readFile(new URL('202612030001_member_spaces.sql', migrations), 'utf8')
+  const { id: unknown } = (await db.query("insert into conversations(kind,title) values('space','Manually created') returning id")).rows[0]
+  await db.query("insert into spaces(id,name) values($1,'Manually created')", [unknown])
+  await assert.rejects(db.exec(upgradeSql), /Unexpected ownerless spaces/)
+  await db.exec('rollback')
+  assert.equal((await db.query('select deleted_at from conversations where id=$1', [original])).rows[0].deleted_at, null)
+  await db.query('delete from spaces where id=$1', [unknown])
+  await db.query('delete from conversations where id=$1', [unknown])
+  await db.exec(upgradeSql)
+  const retired = (await db.query("select c.id from conversations c join spaces s on s.id=c.id where c.created_by is null and c.deleted_at is not null and c.archived_at is not null and not s.join_by_default")).rows
+  assert.equal(retired.length, 2)
+  assert.ok(retired.some(space => space.id === original))
+  assert.equal((await db.query('select body from messages where id=$1', [message])).rows[0].body, 'Legacy history')
+  assert.equal((await db.query('select removed_at from message_attachments where id=$1', [file])).rows[0].removed_at, null)
+  assert.equal((await db.query('select name from storage.objects')).rows[0].name, objectPath)
+  assert.deepEqual((await db.query('select * from claim_media_cleanup()')).rows, [])
+
+  await db.exec('set role authenticated')
+  try {
+    assert.deepEqual((await db.query('select id from spaces')).rows, [{ id: another }])
+    assert.deepEqual((await db.query('select body from messages')).rows, [{ body: 'Direct history' }])
+    assert.deepEqual((await db.query('select name from storage.objects')).rows, [])
+    await assert.rejects(db.query("select manage_space($1,null,null,null,false,'delete')", [direct]), /Space manager required/)
+  } finally { await db.exec('reset role') }
 })

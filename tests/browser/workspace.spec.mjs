@@ -35,7 +35,16 @@ const entry = (id, body, sender = me, parent = null) => ({
 })
 const fixtureUser = { id: me, aud: 'authenticated', role: 'authenticated', app_metadata: { provider: 'google' }, user_metadata: {} }
 
-async function setup(page, signedIn = true) {
+async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin' } = {}) {
+  const spaces = emptySpaces ? [] : [
+    { id: general, name: 'Photo club', icon: '#', description: '', join_by_default: false },
+    { id: projects, name: 'Planning', icon: '✦', description: '', join_by_default: false },
+  ]
+  const roomMembers = spaces.flatMap(space => [me, member].map(user_id => ({
+    conversation_id: space.id, user_id, removed_at: null, muted: false, pinned: false,
+  })))
+  const people = [{ id: me, display_name: 'Sam Lee' }, { id: member, display_name: 'Maya Chen' }]
+  const archived = new Set()
   const messages = [entry(welcome, 'Weekend photo walk?', member)]
   const files = []
   const requests = []
@@ -86,7 +95,27 @@ async function setup(page, signedIn = true) {
     if (url.pathname.includes('/rpc/')) {
       const args = request.postDataJSON()
       requests.push({ name: path, args })
-      if (path === 'membership') return reply('admin')
+      if (path === 'membership') return reply(role)
+      if (path === 'space_member_candidates') return reply(people)
+      if (path === 'create_space') {
+        const id = '78afd879-8113-46f4-901b-f888b424f39e'
+        spaces.push({ id, name: args.space_name, icon: args.space_icon, description: args.details, join_by_default: args.default_join })
+        for (const user_id of [me, ...args.initial_members]) roomMembers.push({ conversation_id: id, user_id, removed_at: null, muted: false, pinned: false })
+        return reply(id)
+      }
+      if (path === 'manage_space') {
+        const index = spaces.findIndex(item => item.id === args.room)
+        if (args.operation === 'archive') archived.add(args.room)
+        if (args.operation === 'restore') archived.delete(args.room)
+        if (args.operation === 'delete') spaces.splice(index, 1)
+        if (args.operation === 'update') spaces[index].name = args.space_name
+        return reply(args.room)
+      }
+      if (path === 'change_space_member') {
+        const existing = roomMembers.find(item => item.conversation_id === args.room && item.user_id === args.account)
+        if (existing) existing.removed_at = args.add_member ? null : now()
+        return reply(null)
+      }
       if (path === 'message_page') return reply(messages.filter(item => item.conversation_id === args.room && item.parent_id === args.parent).reverse())
       if (path === 'send_message') {
         const sent = entry(args.message, args.content, me, args.parent)
@@ -103,10 +132,10 @@ async function setup(page, signedIn = true) {
       if (path === 'room_summary') return reply([{ conversation_id: general, unread: 0, read_at: now(), last_message: now() }])
       return reply(null)
     }
-    if (path === 'conversations') return reply([general, projects].map((id, index) => ({ id, kind: 'space', title: index ? 'Projects' : 'General', deleted_at: null, archived_at: null })))
-    if (path === 'spaces') return reply([general, projects].map((id, index) => ({ id, name: index ? 'Projects' : 'General', icon: index ? '✦' : '#', description: '', join_by_default: true })))
-    if (path === 'profiles') return reply([[me, 'Sam Lee'], [member, 'Maya Chen']].map(([id, display_name]) => ({ id, display_name, status: '', availability: 'online', avatar_url: null, avatar_path: null })))
-    if (path === 'conversation_members') return reply([general, projects].flatMap(conversation_id => [me, member].map(user_id => ({ conversation_id, user_id, removed_at: null, muted: false, pinned: false }))))
+    if (path === 'conversations') return reply(spaces.map(space => ({ id: space.id, kind: 'space', title: space.name, created_by: me, deleted_at: null, archived_at: archived.has(space.id) ? now() : null })))
+    if (path === 'spaces') return reply(spaces)
+    if (path === 'profiles') return reply(people.map(person => ({ ...person, status: '', availability: 'online', avatar_url: null, avatar_path: null })))
+    if (path === 'conversation_members') return reply(roomMembers.filter(item => !item.removed_at))
     if (path === 'app_settings') return reply({ registrations_open: true, image_bytes: 5242880, file_bytes: 10485760, video_bytes: 26214400,
       attachments_per_message: 5, storage_budget: 891289600, allowed_extensions: ['png', 'gif', 'webp', 'txt', 'pdf'] })
     if (path === 'message_attachments') return reply(files.filter(file => file.message_id))
@@ -172,7 +201,7 @@ test('mobile clipboard and drag-and-drop attachments, gallery, zoom, and back na
   await page.setViewportSize({ width: 390, height: 844 })
   const requests = await setup(page)
   await page.goto(appOrigin)
-  await page.getByRole('button', { name: 'General', exact: true }).click()
+  await page.getByRole('button', { name: 'Photo club', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Use camera' })).toBeVisible()
   await page.getByRole('textbox', { name: 'Message', exact: true }).evaluate((node, base64) => {
     const transfer = new DataTransfer()
@@ -202,7 +231,7 @@ test('mobile clipboard and drag-and-drop attachments, gallery, zoom, and back na
   await page.getByRole('dialog', { name: 'drop.png' }).getByRole('button', { name: 'Close', exact: true }).click()
   await gallery.getByRole('button', { name: 'Close', exact: true }).click()
   await page.getByRole('button', { name: 'Back to conversations' }).click()
-  await expect(page.getByRole('button', { name: 'Projects', exact: false })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Planning', exact: false })).toBeVisible()
   expect(await page.locator('body').evaluate(body => body.scrollWidth)).toBeLessThanOrEqual(390)
 })
 
@@ -260,4 +289,41 @@ test('public legal text and homepage links are present with JavaScript disabled'
   } finally {
     await context.close()
   }
+})
+
+test('a regular member creates and manages the first space from an empty workspace', async ({ page }) => {
+  const requests = await setup(page, true, { emptySpaces: true, role: 'member' })
+  await page.goto(appOrigin)
+  await expect(page.getByText('No spaces yet')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'No conversations yet' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Administration' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Create a space', exact: true }).click()
+  const create = page.getByRole('dialog', { name: 'Create a space' })
+  await create.getByLabel('Name', { exact: true }).fill('Trail club')
+  await create.getByLabel('Icon').fill('⛰')
+  await create.getByLabel('Description').fill('Plan the next hike')
+  await create.getByLabel('Maya Chen').check()
+  await create.getByLabel('Add new members automatically').check()
+  await expect(create.getByText(/Adds future workspace members/)).toBeVisible()
+  await create.getByRole('button', { name: 'Create space', exact: true }).click()
+  await expect(page.getByRole('region', { name: 'Trail club', exact: true })).toBeVisible()
+  expect(requests.find(call => call.name === 'create_space').args).toEqual({
+    space_name: 'Trail club', space_icon: '⛰', details: 'Plan the next hike', default_join: true, initial_members: [member],
+  })
+  await page.getByRole('button', { name: 'Conversation settings' }).click()
+  await page.getByRole('button', { name: 'Manage space', exact: true }).click()
+  const manage = page.getByRole('dialog', { name: 'Manage space' })
+  await expect(manage.getByText('Owner', { exact: true })).toBeVisible()
+  await manage.getByLabel('Name', { exact: true }).fill('Weekend trails')
+  await manage.getByRole('button', { name: 'Save space' }).click()
+  await expect(manage.getByText('Space saved.')).toBeVisible()
+  await manage.getByRole('button', { name: 'Archive' }).click()
+  await expect(manage.getByRole('button', { name: 'Restore' })).toBeVisible()
+  await manage.getByRole('button', { name: 'Restore' }).click()
+  await expect(manage.getByText('Space restored.')).toBeVisible()
+  await manage.getByRole('button', { name: 'Delete space' }).click()
+  await expect(manage.getByText(/Messages and files will remain stored/)).toBeVisible()
+  await manage.getByRole('button', { name: 'Confirm' }).click()
+  await expect(page.getByText('No spaces yet')).toBeVisible()
+  await expect(manage).toHaveCount(0)
 })

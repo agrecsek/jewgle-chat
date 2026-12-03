@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AtSign, Bell, BellOff, ChevronDown, ChevronLeft, CircleHelp, FolderOpen, Hash, House, Inbox, LogOut, Menu, MessageCircle, Moon, Pin, Plus, Search, Settings, Shield, Sparkles, Star, Sun, Users, X } from 'lucide-react'
 import { errorText, rpc, storage, supabase } from './api'
 import { Admin } from './Admin'
+import { SpaceEditor } from './SpaceEditor'
 import { Brand } from './Auth'
 import { useDirectory } from './chatData'
 import { Conversation, MessageBody } from './Conversation'
@@ -34,7 +35,7 @@ export function Workspace({ userId, role, dark, toggleTheme }: { userId: string;
   const [mobileRoom, setMobileRoom] = useState(false)
   const [sidebarWidth, setSidebarWidth] = useState(269)
   const [sections, setSections] = useState({ direct: true, space: true })
-  const [dialog, setDialog] = useState<'new' | 'profile' | 'admin' | 'files' | 'members' | 'help' | ''>('')
+  const [dialog, setDialog] = useState<'new' | 'profile' | 'admin' | 'files' | 'members' | 'help' | 'new-space' | 'space-settings' | ''>('')
   const [inspected, setInspected] = useState<Profile>()
   const [thread, setThread] = useState<Message>()
   const [threadAnchor, setThreadAnchor] = useState<Message>()
@@ -86,9 +87,8 @@ export function Workspace({ userId, role, dark, toggleTheme }: { userId: string;
   useEffect(() => {
     if (!loaded || initialRoomSelected.current) return
     initialRoomSelected.current = true
-    const firstSpace = myRooms.find(room => spaces[room.id]?.name === 'General') ?? myRooms[0]
-    if (firstSpace) setSelected(firstSpace.id)
-  }, [loaded, myRooms, spaces])
+    if (myRooms[0]) setSelected(myRooms[0].id)
+  }, [loaded, myRooms])
   useEffect(() => {
     if (loaded && selected && !current) { setSelected(''); setMobileRoom(false); setThread(undefined); setDialog(''); setViewer(undefined) }
   }, [loaded, current, selected])
@@ -242,6 +242,8 @@ export function Workspace({ userId, role, dark, toggleTheme }: { userId: string;
   const sortRooms = (a: Room, b: Room) => Number(ownMemberships[b.id].pinned) - Number(ownMemberships[a.id].pinned) ||
     (summaries[b.id]?.last_message ?? '').localeCompare(summaries[a.id]?.last_message ?? '') || roomTitle(a).localeCompare(roomTitle(b))
   const sorted = [...myRooms].sort(sortRooms)
+  const mySpaces = sorted.filter(room => room.kind === 'space')
+  const canManageCurrent = current?.kind === 'space' && (role === 'admin' || current.created_by === userId)
   const renderRoom = (room: Room) => {
     const title = roomTitle(room)
     const partner = room.kind === 'direct' ? members.find(member => member.conversation_id === room.id && member.user_id !== userId)?.user_id : undefined
@@ -291,8 +293,9 @@ export function Workspace({ userId, role, dark, toggleTheme }: { userId: string;
       <nav className="sidebar-nav" aria-label="Workspace navigation">
         <div className="shortcut-list">{shortcuts.map(({ id, text, Icon }) => <button type="button" className={'shortcut ' + (mode === id && (id !== 'home' || !current) ? 'current' : '')} key={id} aria-label={text} onClick={() => selectMode(id)}><Icon size={17} /><span>{text}</span>{id === 'unread' && Object.values(summaries).some(summary => summary.unread > 0) && <i />}</button>)}</div>
         <div className="sidebar-section"><button type="button" aria-expanded={sections.space} className="section-toggle" onClick={() => setSections({ ...sections, space: !sections.space })}><ChevronDown className={sections.space ? '' : 'closed'} size={15} /><span>Spaces</span></button>
-          {role === 'admin' && <IconButton label="Manage spaces" onClick={() => setDialog('admin')}><Plus size={17} /></IconButton>}</div>
-        {sections.space && sorted.filter(room => room.kind === 'space').map(renderRoom)}
+          <IconButton label="Create a space" onClick={() => setDialog('new-space')}><Plus size={17} /></IconButton></div>
+        {sections.space && mySpaces.map(renderRoom)}
+        {sections.space && loaded && !mySpaces.length && <span className="space-sidebar-empty">No spaces yet</span>}
         <div className="sidebar-section"><button type="button" aria-expanded={sections.direct} className="section-toggle" onClick={() => setSections({ ...sections, direct: !sections.direct })}><ChevronDown className={sections.direct ? '' : 'closed'} size={15} /><span>Direct messages</span></button>
           <IconButton label="Start a direct message" onClick={() => setDialog('new')}><Plus size={17} /></IconButton></div>
         {sections.direct && <>{sorted.filter(room => room.kind !== 'space').map(renderRoom)}{loaded && sorted.every(room => room.kind === 'space') && <button type="button" className="sidebar-empty" onClick={() => setDialog('new')}>Start a conversation</button>}</>}
@@ -316,8 +319,12 @@ export function Workspace({ userId, role, dark, toggleTheme }: { userId: string;
         {mode === 'unread' ? <div className="search-results">{sorted.filter(room => summaries[room.id]?.unread).map(renderRoom)}
           {!sorted.some(room => summaries[room.id]?.unread) && <Empty icon={<Inbox size={27} />} title="You’re all caught up" />}</div> : renderSearch()}
       </> : !current ? <div className="workspace-empty">
-        <Empty icon={<MessageCircle size={28} />} title={loaded ? 'Choose a conversation' : 'Loading your conversations…'} description={loaded ? 'Open a space or start a new chat.' : undefined} />
-        {loaded && <button type="button" className="primary" onClick={() => setDialog('new')}><Plus size={17} /> New chat</button>}
+        <Empty icon={<MessageCircle size={28} />} title={loaded ? (myRooms.length ? 'Choose a conversation' : 'No conversations yet') : 'Loading your conversations…'}
+          description={loaded ? 'Create a space or start a new chat.' : undefined} />
+        {loaded && <div className="admin-actions">
+          <button type="button" className="primary" onClick={() => setDialog('new-space')}><Plus size={17} /> Create space</button>
+          <button type="button" className="secondary" onClick={() => setDialog('new')}>New chat</button>
+        </div>}
       </div> : <>
         <header className="room-header">
           <IconButton label="Back to conversations" className="mobile-back" onClick={() => { setMobileRoom(false); setThread(undefined) }}><ChevronLeft size={22} /></IconButton>
@@ -331,6 +338,7 @@ export function Workspace({ userId, role, dark, toggleTheme }: { userId: string;
                 <button type="button" onClick={() => { setRoomMenu(false); void rpc('conversation_preferences', { room: current.id, pin: !myMembership?.pinned }).then(refresh).catch(report) }}><Pin size={16} />{myMembership?.pinned ? 'Unpin' : 'Pin'} conversation</button>
                 <button type="button" onClick={() => { setWithin(current.id); selectMode('pinned') }}><Pin size={16} /> Pinned messages</button>
                 <button type="button" onClick={() => { setRoomMenu(false); setDialog('members') }}><Users size={16} /> View members</button>
+                {canManageCurrent && <button type="button" onClick={() => { setRoomMenu(false); setDialog('space-settings') }}><Settings size={16} /> Manage space</button>}
               </div>}
             </div>
           </div>
@@ -351,6 +359,13 @@ export function Workspace({ userId, role, dark, toggleTheme }: { userId: string;
         </div>
       </>}
     </main>
+    {(dialog === 'new-space' || (dialog === 'space-settings' && current && canManageCurrent)) && <Modal
+      title={dialog === 'new-space' ? 'Create a space' : 'Manage space'} close={() => setDialog('')}>
+      <div className="space-editor"><SpaceEditor key={dialog === 'new-space' ? 'new' : current?.id} userId={userId}
+        room={dialog === 'space-settings' ? current : undefined} space={dialog === 'space-settings' && current ? spaces[current.id] : undefined}
+        members={members} refresh={refresh} canExport={dialog === 'space-settings' && role === 'admin'}
+        onCreated={id => { setSections(value => ({ ...value, space: true })); choose(id) }} onDeleted={() => setDialog('')} /></div>
+    </Modal>}
     {dialog === 'new' && <NewChat people={Object.values(profiles).filter(profile => profile.id !== userId)} close={() => setDialog('')} start={startChat} />}
     {dialog === 'profile' && me && <AccountSettings profile={me} notifications={notifications} setNotifications={setNotifications} refresh={refresh} close={() => setDialog('')} />}
     {dialog === 'admin' && role === 'admin' && <Admin userId={userId} rooms={rooms} spaces={spaces} members={members} close={() => setDialog('')} refresh={refresh} reloadSettings={reloadSettings} />}
@@ -371,9 +386,9 @@ export function Workspace({ userId, role, dark, toggleTheme }: { userId: string;
 }
 
 function RoomIcon({ room, symbol, large }: { room: Room; symbol?: string; large?: boolean }) {
-  const GeneralIcon = room.kind === 'space' ? (symbol && symbol !== '#' ? null : Hash) : room.kind === 'group' ? Users : MessageCircle
+  const SymbolIcon = room.kind === 'space' ? (symbol && symbol !== '#' ? null : Hash) : room.kind === 'group' ? Users : MessageCircle
   return <span className={'room-icon ' + (large ? 'large ' : '') + (symbol && symbol !== '#' ? 'space-alt ' : '') + room.kind}>
-    {GeneralIcon ? <GeneralIcon size={large ? 21 : 15} /> : symbol}
+    {SymbolIcon ? <SymbolIcon size={large ? 21 : 15} /> : symbol}
   </span>
 }
 

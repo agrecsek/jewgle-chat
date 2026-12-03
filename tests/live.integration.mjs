@@ -78,7 +78,9 @@ test('live local Supabase Auth, PostgreSQL, Realtime, Edge upload and private St
   assert.equal(await expected(reader.client.rpc('membership')), 'member')
   assert.equal(await expected(rejected.client.rpc('membership')), 'invite')
   assert.equal((await reader.client.rpc('create_invite', { maximum: 1, expires: expiry })).error?.code, '42501')
-  const general = (await expected(reader.client.from('spaces').select('id').eq('name', 'General').single())).id
+  const general = await expected(admin.client.rpc('create_space', {
+    space_name: 'Integration test space', space_icon: '#', details: '', default_join: false, initial_members: [alice.id, reader.id],
+  }))
   const id = crypto.randomUUID()
   const incoming = awaitChange(reader.client, 'messages', 'conversation_id=eq.' + general, 'INSERT', row => row.id === id)
   t.after(incoming.dispose)

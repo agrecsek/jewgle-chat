@@ -476,10 +476,6 @@ create function public.thread_counts(message_ids uuid[]) returns table(parent_id
   select m.parent_id,count(*) from public.messages m where m.parent_id=any(message_ids) and m.deleted_at is null group by m.parent_id
 $$;
 
-with defaults(name,description,icon) as (values('General','The place for everyday conversations.','#'),('Projects','Share ideas and work in progress.','✦')),
-rooms as (insert into public.conversations(kind,title) select 'space',name from defaults returning id,title)
-insert into public.spaces select rooms.id,defaults.name,defaults.description,defaults.icon,true from rooms join defaults on defaults.name=rooms.title;
-
 do $$ declare f record;
 begin
   for f in select oid::regprocedure as signature,pronamespace from pg_proc where (pronamespace='private'::regnamespace and proname=any(array['active','admin','in_conversation','writable','can_see_message','audit','google_identity','enroll','bootstrap_admin']))

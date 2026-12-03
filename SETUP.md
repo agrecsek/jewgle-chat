@@ -12,7 +12,44 @@
    supabase db push
    ```
 
-   The migrations create General and Projects, the database functions, Row Level Security policies, the Realtime publication entries, and two private Storage buckets. Apply migrations in order through the SQL Editor if you use the dashboard for database setup. [Supabase CLI documentation](https://supabase.com/docs/guides/local-development/cli/getting-started)
+   The migrations create the database functions, Row Level Security policies, the Realtime publication entries, and two private Storage buckets. Apply migrations in order through the SQL Editor if you use the dashboard for database setup. [Supabase CLI documentation](https://supabase.com/docs/guides/local-development/cli/getting-started)
+
+### Upgrade an existing Jewgle Chat project through the SQL Editor
+
+On a project where the first three migrations are already applied, run only
+[202612030001_member_spaces.sql](supabase/migrations/202612030001_member_spaces.sql).
+The original version of migration 1 seeded two spaces. That seed was removed
+from migration 1 for new installations. Existing projects should keep their
+applied version of migration 1 and apply migration 4 as an upgrade.
+
+1. Open the correct Supabase project and select **SQL Editor → New query**.
+2. Run this read-only query to review the legacy candidates. The original seed
+   made two ownerless spaces with the same timestamp. App-created spaces have
+   an owner. Names can differ if the original spaces were renamed.
+
+   ```sql
+   select c.id, s.name, c.created_at, c.deleted_at
+   from public.conversations c
+   join public.spaces s on s.id = c.id
+   where c.kind = 'space' and c.created_by is null
+   order by c.created_at, s.name;
+   ```
+
+   If the legacy candidates are unfamiliar, pause before running the upgrade.
+   The migration stops if an ownerless set does not match the expected cohort size
+   and timestamp. A fresh install has zero candidates.
+3. Open the migration file in GitHub, click **Raw**, copy the entire file, and
+   paste it into a **new** SQL Editor query. Click **Run** once. The file wraps
+   its changes in a transaction. The editor may report success without result rows.
+4. Run the query again. The original spaces should have a `deleted_at` timestamp.
+   After deploying the updated frontend, confirm the original rooms are absent
+   and that user-created spaces and direct messages remain available.
+
+Retired spaces and their historical messages and files remain stored. Their
+members lose access. There is no reset or physical deletion. The same retention
+behavior applies when an owner deletes a space through the app. The default
+join setting applies only to future workspace members while the space is active.
+Owners can invite current active members separately.
 
 ## 2. Configure Google OAuth
 
@@ -75,7 +112,7 @@ The job clears abandoned upload reservations and bytes explicitly removed by an 
    ```
 
 5. Reload Jewgle Chat. **Administration** is now available. Open **Invitations**, choose the use limit and expiration, and click **Generate invitation**. Copy the link or code while it is displayed and share it only with intended friends. Later, you can revoke it and create a replacement.
-6. Each friend opens the link and signs in with Google. The app enrolls them and adds them to General and Projects automatically. Returning members can use the ordinary app URL.
+6. Each friend opens the link and signs in with Google. The app enrolls them and adds them to active spaces that have automatic enrollment enabled. Returning members can use the ordinary app URL.
 
 ## 5. Test against real services
 
@@ -90,8 +127,8 @@ If you installed the CLI outside your PATH, set `SUPABASE_CLI` to its executable
 
 For acceptance on your hosted app:
 
-1. Bootstrap the first admin. Generate a link limited to two registrations. Open it in separate browser profiles and use two other Google accounts. Confirm both reach General and Projects and can sign back in without an invitation.
-2. Open General as both users. Send a message, upload images, reply in a thread, react, refresh, then sign out and in. Verify the receiving browser updates without refresh. Check unread indicators from another room.
+1. Bootstrap the first admin. Generate a link limited to two registrations. Open it in separate browser profiles and use two other Google accounts. Confirm both join the workspace and can sign back in without an invitation.
+2. Create a space with both users as members and open it as both users. Send a message, upload images, reply in a thread, react, refresh, then sign out and in. Verify the receiving browser updates without refresh. Check unread indicators from another room.
 3. Open a direct chat between those two users. Upload an image, open the Files & media gallery, and copy the attachment object's path using the database owner view. Verify an authenticated nonparticipant cannot download the path through Storage or find the message using global search. Repeat in a restricted space. Verify the administrator cannot read a direct chat they did not join.
 4. Generate an invitation expiring shortly and a separate invitation that you revoke. Verify both fail. Try a third new Google account with the full link and verify access is denied. Verify a regular member cannot open admin RPCs. Disable one member while they are signed in and verify the workspace closes, direct API reads stop, and redemption stays blocked.
 5. Check image pasting, drag and drop, multiple files, camera/photo selection, GIF animation, pixel art, file-size rejection, and download on actual mobile and desktop browsers. Verify theme switching, installability, and sign-out.
