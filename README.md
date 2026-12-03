@@ -4,7 +4,7 @@ Jewgle Chat is a private, invitation-only workspace for about 10 people. Share m
 
 ## Run locally
 
-Use Node.js 24 and npm. Copy `.env.example` to `.env.local` and enter the **publishable** Supabase configuration from [SETUP.md](SETUP.md).
+Use Node.js 24 and npm. Leave `supabase.client.json` blank to use a local project through `.env.local`. Copy `.env.example` to `.env.local` and enter the public Supabase values from [SETUP.md](SETUP.md). For Cloudflare Pages, see [Configure Supabase in GitHub](DEPLOYMENT.md#configure-supabase-in-github).
 
 ```sh
 npm install

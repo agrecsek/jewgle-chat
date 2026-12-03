@@ -1,9 +1,11 @@
 import { createClient } from '@supabase/supabase-js'
 import type { Attachment } from './types'
 
-const url = import.meta.env.VITE_SUPABASE_URL as string | undefined
-const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined
-export const backendReady = Boolean(url && key)
+declare const __JEWGLE_SUPABASE_CONFIG__: { url: string; publishableKey: string } | null
+
+const url = __JEWGLE_SUPABASE_CONFIG__?.url
+const key = __JEWGLE_SUPABASE_CONFIG__?.publishableKey
+export const backendReady = __JEWGLE_SUPABASE_CONFIG__ !== null
 export const supabase = createClient(url || 'https://unconfigured.supabase.co', key || 'unconfigured', {
   auth: { flowType: 'pkce', persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
 })

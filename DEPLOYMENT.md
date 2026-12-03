@@ -7,11 +7,28 @@
 3. In Cloudflare, go to **Workers & Pages → Create application → Pages → Connect to Git** and select the repository. If the Pages setup offers Git integration through **Import an existing Git repository**, choose that path.
 4. Try the project name `jewgle-chat`, then `jewglechat`, then `jewgle`, depending on availability. Record the actual HTTPS `pages.dev` origin.
 5. Use the React (Vite) preset or enter `npm run build` for Build command and `dist` for Build output directory. Set `NODE_VERSION` to `24` if the build image defaults to an older version.
-6. Add `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` as **production build variables**. These are the only Supabase values the frontend needs. Redeploy after changing them.
+6. Set the public Supabase values in [supabase.client.json](supabase.client.json) using the instructions below. You can also leave both fields empty and supply `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` as production build variables.
 7. Deploy and open the HTTPS production URL. Copy that origin to the Google OAuth client, Supabase Site URL and redirect allowlist, and the Edge Function `ALLOWED_ORIGINS` as described in [SETUP.md](SETUP.md). Use the stable production origin for published invitation links.
 8. Check that `/join` and `/auth/callback` load the app, `/manifest.webmanifest` and `/sw.js` are served, and the default response includes the Content Security Policy. Run the two-account acceptance checks.
 
 The repository includes Pages `_redirects` and `_headers`. The preview command only serves the compiled frontend and does not reproduce Cloudflare's header rules. [Cloudflare Pages build configuration](https://developers.cloudflare.com/pages/configuration/build-configuration/) [Cloudflare Pages Git integration](https://developers.cloudflare.com/pages/configuration/git-integration/)
+
+## Configure Supabase in GitHub
+
+1. In the Supabase dashboard, open the intended project. Copy its Project URL from **Connect**. Under **Settings → API Keys**, copy the key beginning with `sb_publishable_`.
+2. In GitHub, open `supabase.client.json` at the root of the repository and click the pencil icon. Put the Project URL in `url` and the publishable key in `publishableKey`. Replace both example values below and keep the JSON quotes.
+
+   ```json
+   {
+     "url": "https://YOUR_PROJECT_REF.supabase.co",
+     "publishableKey": "sb_publishable_REPLACE_WITH_YOUR_KEY"
+   }
+   ```
+
+3. Commit the edited file to the production branch, usually `main`, or merge a pull request with the edit. Both values are designed for public browser use. Keep the service-role key, database password, Google OAuth client secret, and media cleanup secret in their respective private settings.
+4. In Cloudflare Pages, set the Build command to `npm run build` and the output directory to `dist`. Remove any earlier build command that required the two `VITE_SUPABASE_*` variables. Wait for the new Production deployment and confirm the Google sign-in button is enabled.
+
+A populated file takes precedence over the build variables. Leave both fields blank when using environment variables instead. Cloudflare incorporates the file when it builds the deployed commit. [Supabase API keys](https://supabase.com/docs/guides/getting-started/api-keys)
 
 ## Free-tier operating estimate
 
