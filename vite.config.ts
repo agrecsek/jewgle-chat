@@ -15,6 +15,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react(), tailwind()],
+    build: { rolldownOptions: { input: ['index.html', 'privacy.html', 'terms.html'] } },
     define: { __JEWGLE_SUPABASE_CONFIG__: JSON.stringify(clientConfig) },
   }
 })

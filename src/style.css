@@ -69,7 +69,22 @@ img { max-inline-size: 100%; }
 .invite-form { display: grid; width: min(100%, 340px); gap: 8px; margin-top: 23px; }
 .invite-form label { font-size: .875rem; font-weight: 650; }
 .invite-form .primary { width: 100%; justify-content: space-between; min-height: 45px; }
-.auth-footer { width: min(100%, 1512px); align-self: center; display: flex; color: var(--auth-muted); align-items: center; gap: 7px; padding: 12px 44px 24px; font-size: .82rem; }
+.auth-footer { width: min(100%, 1512px); align-self: center; display: flex; color: var(--auth-muted); align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 24px; padding: 12px 44px 24px; font-size: .82rem; }
+.auth-footer-status, .auth-footer nav { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.auth-footer nav { gap: 10px 16px; }
+.auth-footer a { color: var(--auth-muted); text-decoration: underline; font-weight: 620; }
+.auth-footer a:hover { color: var(--auth-ink); }
+.auth-top a.brand { text-decoration: none; }
+.legal-theme { width: auto; min-height: 42px; padding-inline: 12px; font-size: .85rem; white-space: nowrap; }
+.legal-main { width: min(100% - 44px, 710px); margin: clamp(18px, 5vw, 62px) auto 28px; flex: 1; }
+.legal-main h1 { font-size: clamp(2.25rem, 6vw, 3.75rem); font-weight: 730; line-height: 1.08; letter-spacing: -.06em; }
+.legal-main .legal-intro { color: var(--auth-muted); font-size: 1.1rem; margin-top: 12px; }
+.legal-main section { border-top: 1px solid var(--auth-line); margin-top: 22px; padding-top: 16px; }
+.legal-main h2 { font-size: 1.17rem; letter-spacing: -.018em; }
+.legal-main p { font-size: 1rem; line-height: 1.65; margin-top: 8px; overflow-wrap: anywhere; }
+.legal-main a { text-decoration: underline; }
+.legal-main code { font-size: .9em; }
+.auth-footer.legal-footer { width: min(100% - 44px, 710px); padding-inline: 0; }
 .auth-art { position: relative; background: var(--auth-art); container-type: inline-size; min-height: 570px; max-height: 680px; width: 100%; align-self: center; overflow: hidden; border-radius: 28px; display: grid; place-items: center; isolation: isolate; }
 .art-orbit { position: absolute; z-index: -1; border-radius: 50%; border: 1px solid #93bda999; width: 88%; aspect-ratio: 1; transform: rotate(-28deg) scaleX(1.2) scaleY(.77); }
 .orbit-two { width: 107%; }.orbit-three { width: 124%; }
