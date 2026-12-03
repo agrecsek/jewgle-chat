@@ -1,2 +1,43 @@
-# jewgle-chat
-Private messaging and image sharing platform
+# Jewgle Chat
+
+Jewgle Chat is a private, invitation-only workspace for about 10 people. Share messages, screenshots, artwork, memes, GIFs, and files in General, Projects, group chats, or private direct messages. Membership, conversations, and attachments persist in Supabase.
+
+## Run locally
+
+Use Node.js 24 and npm. Copy `.env.example` to `.env.local` and enter the **publishable** Supabase configuration from [SETUP.md](SETUP.md).
+
+```sh
+npm install
+npm run dev
+npm run build
+npm run preview
+```
+
+Without a Supabase connection, the application displays its sign-in page and setup status. The seeded database contains General and Projects with no initial messages.
+
+## Verify
+
+```sh
+npm run lint
+npm run typecheck
+npm test
+npx playwright install chromium
+npm run test:browser
+```
+
+The standard suite runs the real migrations in PGlite against fixture Auth and Storage schemas. Browser tests exercise the built UI with a simulated Supabase connection. The live suite is for an isolated local Supabase stack. See [SETUP.md](SETUP.md) for its command and the two-account hosted acceptance checks.
+
+## Use the workspace
+
+- Click **New chat** to start a direct message or select several people and name a group.
+- Send with Enter. Use Shift+Enter for a new line, **B** for bold, backticks for inline code, and **@** to select a member.
+- Paste or drop images into the composer, choose files, or use the camera control on mobile. Add individual captions or choose **Pixel art** to preserve hard edges.
+- Use **Files & media → Images** for the conversation gallery. The image viewer supports zoom, navigation, and download.
+- Use the message action menu to reply in a thread, react, star, pin, copy, or manage messages you sent.
+- Use **Administration → Invitations** to generate an expiring link or code. Share the link with the group. Each friend signs in with their Google account.
+
+## Operational guides
+
+- [SETUP.md](SETUP.md) covers Google OAuth, Supabase, storage cleanup, and first administrator setup.
+- [DEPLOYMENT.md](DEPLOYMENT.md) covers GitHub, Cloudflare Pages, and current free-tier allowances.
+- [SECURITY.md](SECURITY.md) describes the permission model, test coverage, and security limitations.

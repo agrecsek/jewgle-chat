@@ -1,0 +1,97 @@
+# Set up Jewgle Chat
+
+## 1. Create a free Supabase project
+
+1. Create a Supabase project on the Free plan. Save its database password in your password manager.
+2. Open **Connect** or **Settings → API Keys**. Record the project URL (`https://PROJECT_REF.supabase.co`) and its **publishable key**.
+3. Install the Supabase CLI using its documented installation method. Run these commands from this repository.
+
+   ```sh
+   supabase login
+   supabase link --project-ref PROJECT_REF
+   supabase db push
+   ```
+
+   The migrations create General and Projects, the database functions, Row Level Security policies, the Realtime publication entries, and two private Storage buckets. Apply migrations in order through the SQL Editor if you use the dashboard for database setup. [Supabase CLI documentation](https://supabase.com/docs/guides/local-development/cli/getting-started)
+
+## 2. Configure Google OAuth
+
+1. Open Google Cloud Console and select or create the project you control.
+2. Open **Google Auth Platform**. Under **Branding**, enter *Jewgle Chat*, your support email, and your developer contact email. Complete any requested branding and domain verification for your chosen audience and homepage.
+3. Under **Audience**, select **External** for friends using personal Google accounts. Use **Testing** only during setup with its tester list, then choose **Publish app** to use **In production** for invitation-based enrollment without a Google tester list.
+4. Under **Data Access**, use only `openid`, `email`, and `profile`.
+5. Open **Clients → Create client → Web application**. Under **Authorized JavaScript origins**, add the final Pages origin, such as `https://jewgle-chat.pages.dev`. Add `http://localhost:5173` temporarily if you will test against the hosted Supabase project from Vite. Use the actual origin without a path or trailing slash.
+6. Under **Authorized redirect URIs**, paste the callback shown in the Supabase Google provider settings, usually `https://PROJECT_REF.supabase.co/auth/v1/callback`.
+7. In Supabase, open **Authentication → Sign In / Providers → Google**, enable Google, paste the OAuth Client ID and Client Secret, and save. Keep nonce verification enabled. Disable Email, Phone, anonymous sign-in, manual identity linking, and unused OAuth providers.
+8. Allow creation of Auth user records for Google OAuth. An Auth user record without an active Jewgle Chat membership has no access to the workspace, member directory, search, or private Storage.
+9. In Supabase **Authentication → URL Configuration**, set **Site URL** to the final Pages origin. Add the exact redirect URL `https://YOUR_SITE.pages.dev/auth/callback`. During local development with the hosted project, also add `http://localhost:5173/auth/callback`. Use exact origins and paths for production. [Supabase Google sign-in configuration](https://supabase.com/docs/guides/auth/social-sign-in/auth-google) [Google Auth Platform](https://console.cloud.google.com/auth/overview)
+
+Google handles account recovery and email verification. Invitation links are shared directly, so registration and account recovery do not depend on Supabase's free email delivery quota.
+
+## 3. Deploy private media functions
+
+Set the exact legitimate browser origins as a comma-separated value. Use a separate, randomly generated 32-byte cleanup secret. Never place either the service-role key or the cleanup secret in a frontend environment variable.
+
+```sh
+supabase secrets set ALLOWED_ORIGINS=https://YOUR_SITE.pages.dev
+supabase secrets set MEDIA_CLEANUP_SECRET=REPLACE_WITH_A_RANDOM_32_BYTE_SECRET
+supabase functions deploy media
+supabase functions deploy media-cleanup
+```
+
+The CLI reads the function settings in `supabase/config.toml`. The media function verifies the caller's access token with Supabase Auth and checks application membership. The cleanup function requires its own secret. Supabase supplies project and service-role environment variables to deployed functions.
+
+For local Vite development against the same Supabase project, explicitly add `http://localhost:5173` to `ALLOWED_ORIGINS` and remove it when you finish. Supabase buckets should remain private. The provider's project upload limit must permit the largest configured file, up to the free-tier maximum. Set database upload limits below any separate gateway limit.
+
+### Schedule cleanup
+
+In **Integrations → Cron**, enable Cron and create a job to run hourly. Enable `pg_net` and Vault if the HTTP-job UI requires them. Store the same value as the Edge Function's `MEDIA_CLEANUP_SECRET` in Supabase Vault under `jewgle_media_cleanup_secret`. Choose SQL for the job, set the schedule to `17 * * * *`, and use the SQL below with your project reference.
+
+```sql
+select net.http_post(
+  url := 'https://PROJECT_REF.supabase.co/functions/v1/media-cleanup',
+  headers := jsonb_build_object(
+    'Content-Type', 'application/json',
+    'x-cleanup-secret', (
+      select decrypted_secret from vault.decrypted_secrets
+      where name = 'jewgle_media_cleanup_secret'
+    )
+  ),
+  body := '{}'::jsonb
+);
+```
+
+The job clears abandoned upload reservations and bytes explicitly removed by an authorized person. It leaves live attachments and messages intact. If a cleanup request fails, the next scheduled run retries eligible objects. Track scheduled invocations in the Edge Function logs. [Supabase scheduled Edge Functions](https://supabase.com/docs/guides/functions/schedule-functions)
+
+## 4. Create the first administrator
+
+1. Run the app locally with `.env.local` or deploy it following [DEPLOYMENT.md](DEPLOYMENT.md).
+2. Sign in with the Google account that should administer the workspace. You will see the invitation form on your first sign-in.
+3. In the Supabase dashboard, open **Authentication → Users**, select that account and copy its User UID. Confirm the Google identity belongs to the account holder.
+4. As the database owner, run this once in the **SQL Editor** after replacing the placeholder.
+
+   ```sql
+   select private.bootstrap_admin('PASTE_AUTH_USER_UID'::uuid);
+   ```
+
+5. Reload Jewgle Chat. **Administration** is now available. Open **Invitations**, choose the use limit and expiration, and click **Generate invitation**. Copy the link or code while it is displayed and share it only with intended friends. Later, you can revoke it and create a replacement.
+6. Each friend opens the link and signs in with Google. The app enrolls them and adds them to General and Projects automatically. Returning members can use the ordinary app URL.
+
+## 5. Test against real services
+
+The local integration script uses throwaway Auth accounts and verifies the PostgREST, Realtime, Edge upload, and Storage paths of a running local Supabase stack. Run it against a freshly migrated local database used only for testing.
+
+```sh
+supabase start
+npm run test:live
+```
+
+If you installed the CLI outside your PATH, set `SUPABASE_CLI` to its executable path. The script rejects a nonlocal Supabase target and creates test identities solely in the local Auth schema. Real Google OAuth and Cloudflare deployment require separately configured accounts.
+
+For acceptance on your hosted app:
+
+1. Bootstrap the first admin. Generate a link limited to two registrations. Open it in separate browser profiles and use two other Google accounts. Confirm both reach General and Projects and can sign back in without an invitation.
+2. Open General as both users. Send a message, upload images, reply in a thread, react, refresh, then sign out and in. Verify the receiving browser updates without refresh. Check unread indicators from another room.
+3. Open a direct chat between those two users. Upload an image, open the Files & media gallery, and copy the attachment object's path using the database owner view. Verify an authenticated nonparticipant cannot download the path through Storage or find the message using global search. Repeat in a restricted space. Verify the administrator cannot read a direct chat they did not join.
+4. Generate an invitation expiring shortly and a separate invitation that you revoke. Verify both fail. Try a third new Google account with the full link and verify access is denied. Verify a regular member cannot open admin RPCs. Disable one member while they are signed in and verify the workspace closes, direct API reads stop, and redemption stays blocked.
+5. Check image pasting, drag and drop, multiple files, camera/photo selection, GIF animation, pixel art, file-size rejection, and download on actual mobile and desktop browsers. Verify theme switching, installability, and sign-out.

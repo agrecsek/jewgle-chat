@@ -1,0 +1,7 @@
+project_id = "jewgle-chat"
+
+[functions.media]
+verify_jwt = false
+
+[functions.media-cleanup]
+verify_jwt = false
