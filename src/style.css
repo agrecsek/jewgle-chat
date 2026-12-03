@@ -389,3 +389,11 @@ input[type=checkbox] { accent-color: var(--primary); width: 16px; height: 16px; 
 @media (prefers-reduced-motion: reduce) {
   *,*::before,*::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+.space-sidebar-empty { display: block; padding: 4px 0 8px 15px; color: var(--muted); font-size: .82rem; }
+.sidebar-collapsed .space-sidebar-empty { display: none; }
+.space-editor { padding: 14px; }
+.space-member-picker { max-height: 160px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; }
+.space-member-picker legend { font-size: .85rem; font-weight: 650; padding-inline: 3px; }
+.space-member-picker label { min-height: 28px; }
+.space-setting-help { color: var(--muted); line-height: 1.4; }

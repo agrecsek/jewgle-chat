@@ -13,7 +13,7 @@ export function useDirectory() {
   const refresh = useCallback(async () => {
     const sequence = ++run.current
     const [c, p, s, m, summary] = await Promise.all([
-      supabase.from('conversations').select('id,kind,title,archived_at,deleted_at').is('deleted_at', null),
+      supabase.from('conversations').select('id,kind,title,created_by,archived_at,deleted_at').is('deleted_at', null),
       supabase.from('profiles').select('*'),
       supabase.from('spaces').select('*'),
       supabase.from('conversation_members').select('conversation_id,user_id,removed_at,muted,pinned').is('removed_at', null),

@@ -105,7 +105,7 @@ export function AuthScreen({ membership, onMember, dark, toggleTheme, notice }: 
       <aside className="auth-art" aria-hidden="true">
         <div className="art-orbit orbit-one" /><div className="art-orbit orbit-two" /><div className="art-orbit orbit-three" />
         <div className="art-window">
-          <div className="art-bar"><span className="art-icon"><Hash size={22} /></span><div><b>General</b><small>Space</small></div><span className="art-dot" /></div>
+          <div className="art-bar"><span className="art-icon"><Hash size={22} /></span><div><b>Photo club</b><small>Space</small></div><span className="art-dot" /></div>
           <div className="art-messages">
             <div className="art-message"><span className="art-avatar">M</span><div><small>Maya</small><span>Anybody up for a photo walk?</span></div></div>
             <div className="art-picture"><div className="art-sun" /><div className="art-hill hill-one" /><div className="art-hill hill-two" /><div className="art-hill hill-three" /><span><Image size={17} /></span></div>

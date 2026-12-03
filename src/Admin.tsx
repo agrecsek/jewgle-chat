@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Archive, Clipboard, Database, Download, Hash, Link2, Plus, Shield, Trash2, UserRound, Users } from 'lucide-react'
-import { errorText, rpc, saveBlob, supabase } from './api'
-import type { AdminMember, AppSettings, Invite, Member, Message, Room, Space } from './types'
+import { Clipboard, Database, Hash, Link2, Plus, Shield, Trash2, Users } from 'lucide-react'
+import { errorText, rpc, supabase } from './api'
+import type { AdminMember, AppSettings, Invite, Member, Room, Space } from './types'
 import { bytesLabel, dayLabel } from './types'
 import { Avatar, Empty, IconButton, Modal } from './ui'
+import { SpaceEditor } from './SpaceEditor'
 
 type StorageUsage = { used_bytes: number; budget_bytes: number; shared_files: { id: string; conversation_id: string; filename: string; bytes: number; room_name: string }[] }
 type Props = { userId: string; rooms: Room[]; spaces: Record<string, Space>; members: Member[]; close: () => void; refresh: () => Promise<void>; reloadSettings: () => Promise<void> }
@@ -25,8 +26,6 @@ export function Admin({ userId, rooms, spaces, members, close, refresh, reloadSe
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [room, setRoom] = useState('')
-  const [roomDraft, setRoomDraft] = useState({ name: '', icon: '#', description: '', join_by_default: false })
-  const [person, setPerson] = useState('')
   const [confirmAction, setConfirmAction] = useState<{ title: string; run: () => Promise<unknown> }>()
   const load = useCallback(async () => {
     const [invitationRows, memberRows, config, storage] = await Promise.all([
@@ -55,34 +54,13 @@ export function Admin({ userId, rooms, spaces, members, close, refresh, reloadSe
       video_limit: config.video_bytes, per_message: config.attachments_per_message, total_budget: config.storage_budget, extensions_allowed: config.allowed_extensions,
     })
   }
-  const selectRoom = (id: string) => {
-    setRoom(id); setPerson('')
-    if (spaces[id]) setRoomDraft(spaces[id])
-    else setRoomDraft({ name: '', icon: '#', description: '', join_by_default: false })
-  }
-  function manage(operation: string) {
-    return rpc<string>('manage_space', {
-      room: room || null, space_name: roomDraft.name, space_icon: roomDraft.icon, details: roomDraft.description, default_join: roomDraft.join_by_default, operation,
-    })
-  }
   const link = location.origin + '/join?code=' + generated
   const copy = async (text: string, label: string) => {
     try { await navigator.clipboard.writeText(text); setFeedback(label + ' copied.') }
     catch { setError('Copy manually from the invitation fields.') }
   }
-  async function exportRoom() {
-    const all: Message[] = []
-    let cursor: Message | undefined
-    for (;;) {
-      const page: Message[] = await rpc('export_space', { room, before_time: cursor?.created_at ?? null, before_id: cursor?.id ?? null })
-      all.push(...page)
-      if (page.length < 200) break
-      cursor = page.at(-1)
-    }
-    saveBlob(new Blob([JSON.stringify(all.reverse(), null, 2)], { type: 'application/json' }), roomDraft.name + '-messages.json')
-  }
   const spaceRooms = rooms.filter(item => item.kind === 'space')
-  const roomMembers = members.filter(item => item.conversation_id === room)
+  const selectedSpace = spaceRooms.find(item => item.id === room)
   const percentage = usage ? Math.round(100 * usage.used_bytes / usage.budget_bytes) : 0
   const warning = [95, 85, 70].find(threshold => usage && 100 * usage.used_bytes / usage.budget_bytes >= threshold)
   return <Modal title="Workspace administration" close={close} className="admin-dialog">
@@ -121,23 +99,11 @@ export function Admin({ userId, rooms, spaces, members, close, refresh, reloadSe
       </>}
       {tab === 'Spaces' && <>
         <div className="admin-heading"><span className="admin-icon"><Hash size={21} /></span><div><h3>Spaces</h3><p>Create spaces and manage who can read and post.</p></div></div>
-        <label className="field">Space<select value={room} onChange={event => selectRoom(event.target.value)}><option value="">Create a space</option>{spaceRooms.map(item => <option value={item.id} key={item.id}>{spaces[item.id]?.name ?? item.title}{item.archived_at ? ' (archived)' : ''}</option>)}</select></label>
-        <form className="stack-form" onSubmit={event => { event.preventDefault(); void action(async () => { const id = await manage(room ? 'update' : 'create'); setRoom(id) }) }}>
-          <div className="admin-form"><label>Name<input required maxLength={80} value={roomDraft.name} onChange={event => setRoomDraft({ ...roomDraft, name: event.target.value })} /></label>
-          <label>Icon<input required maxLength={8} value={roomDraft.icon} onChange={event => setRoomDraft({ ...roomDraft, icon: event.target.value })} /></label></div>
-          <label>Description<textarea rows={2} maxLength={300} value={roomDraft.description} onChange={event => setRoomDraft({ ...roomDraft, description: event.target.value })} /></label>
-          <label className="check-line"><input type="checkbox" checked={roomDraft.join_by_default} onChange={event => setRoomDraft({ ...roomDraft, join_by_default: event.target.checked })} /> Add new members automatically</label>
-          <div className="admin-actions"><button className="primary" disabled={busy}>{room ? 'Save space' : 'Create space'}</button>
-            {room && <><button type="button" className="secondary" disabled={busy} onClick={() => void action(() => manage(spaceRooms.find(item => item.id === room)?.archived_at ? 'restore' : 'archive'))}><Archive size={16} />{spaceRooms.find(item => item.id === room)?.archived_at ? 'Restore' : 'Archive'}</button>
-              {roomMembers.some(item => item.user_id === userId) && <button type="button" className="secondary" disabled={busy} onClick={() => void action(exportRoom, 'Export downloaded.')}><Download size={16} /> Export messages</button>}
-              <button type="button" className="danger" onClick={() => setConfirmAction({ title: 'Delete this space and remove its attachments?', run: async () => { await manage('delete'); selectRoom('') } })}><Trash2 size={16} /> Delete</button></>}
-          </div>
-        </form>
-        {room && <><h4>Space members</h4><div className="admin-form"><label>Add a member<select value={person} onChange={event => setPerson(event.target.value)}><option value="">Choose a member</option>
-          {people.filter(value => !value.disabled_at && !roomMembers.some(item => item.user_id === value.id)).map(value => <option key={value.id} value={value.id}>{value.display_name}</option>)}</select></label>
-          <button type="button" className="secondary" disabled={!person || busy} onClick={() => void action(async () => { await rpc('change_space_member', { room, account: person, add_member: true }); setPerson('') })}><Plus size={16} /> Add</button></div>
-          <ul className="admin-list">{roomMembers.map(item => <li key={item.user_id}><UserRound size={17} /><span>{people.find(value => value.id === item.user_id)?.display_name ?? 'Member'}</span>
-            <button className="secondary" disabled={busy} onClick={() => setConfirmAction({ title: 'Remove this member from the space?', run: () => rpc('change_space_member', { room, account: item.user_id, add_member: false }) })}>Remove</button></li>)}</ul></>}
+        <label className="field">Space<select value={selectedSpace?.id ?? ''} onChange={event => setRoom(event.target.value)}><option value="">Create a space</option>{spaceRooms.map(item => <option value={item.id} key={item.id}>{spaces[item.id]?.name ?? item.title}{item.archived_at ? ' (archived)' : ''}</option>)}</select></label>
+        <SpaceEditor key={selectedSpace?.id ?? 'new'} userId={userId} room={selectedSpace}
+          space={selectedSpace && spaces[selectedSpace.id]} members={members} refresh={refresh}
+          canExport={members.some(item => item.user_id === userId && item.conversation_id === selectedSpace?.id)}
+          onCreated={setRoom} onDeleted={() => setRoom('')} />
       </>}
       {tab === 'Storage' && <>
         <div className="admin-heading"><span className="admin-icon"><Database size={21} /></span><div><h3>Storage usage</h3><p>{usage ? bytesLabel(usage.used_bytes) + ' of ' + bytesLabel(usage.budget_bytes) : 'Calculating…'}</p></div></div>
