@@ -35,6 +35,7 @@ The standard suite runs the real migrations in PGlite against fixture Auth and S
 - Use **Files & media → Images** for the conversation gallery. The image viewer supports zoom, navigation, and download.
 - Use the message action menu to reply in a thread, react, star, pin, copy, or manage messages you sent.
 - Use **Administration → Invitations** to generate an expiring link or code. Share the link with the group. Each friend signs in with their Google account.
+- Jewgle Chat production deployment.
 
 ## Operational guides
 
