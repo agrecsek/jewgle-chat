@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f7f9f6" />
+    <meta name="description" content="How Jewgle Chat handles Google sign-in, profiles, messages, images, and deletion requests." />
+    <link rel="icon" href="/jewgle.png" type="image/png" />
+    <title>Privacy Policy | Jewgle Chat</title>
+    <script type="module" src="/src/legal.ts"></script>
+  </head>
+  <body class="auth-page">
+    <header class="auth-top">
+      <a class="brand" href="/" aria-label="Jewgle Chat home"><img src="/jewgle.png" alt="" /><span>Jewgle <b>Chat</b></span></a>
+      <button class="theme-switch legal-theme" type="button" data-theme-toggle hidden>Use dark mode</button>
+    </header>
+    <main class="legal-main">
+      <h1>Privacy Policy</h1>
+      <p class="legal-intro">Jewgle Chat is an invitation-only workspace for conversations and sharing photos, images, and files. This policy explains what the service collects, how it uses that information, and how to ask for deletion.</p>
+
+      <section aria-labelledby="google-sign-in">
+        <h2 id="google-sign-in">Google sign-in and profile information</h2>
+        <p>Jewgle Chat requests the basic Google sign-in permissions <code>openid</code>, <code>email</code>, and <code>profile</code>. Through Supabase Auth, it receives your Google account identifier, email address and verification status, name, and profile picture URL when available. It uses these details to verify your identity, associate you with the correct account, and set up your member profile. Google sign-in alone does not grant workspace access. Membership requires a valid invitation or administrator enrollment.</p>
+        <p>Supabase Auth stores your email and Google identity information. Jewgle Chat does not display your sign-in email to other members. Active members can see your display name and profile picture. You can edit your display name or upload a different picture. When a member’s Google profile picture is displayed, the browser can fetch it from Google.</p>
+        <p>Jewgle Chat does not request access to Gmail, Google Drive, or Google Contacts. The application does not use personal information for advertising or sell personal information. It uses Google account data for sign-in, account and membership management, and profile display as described here.</p>
+      </section>
+
+      <section aria-labelledby="data-stored">
+        <h2 id="data-stored">Workspace data and hosting</h2>
+        <p>The service stores what you share, including messages, replies, images, attachments, and captions, along with related details such as authorship, timestamps, reactions, and conversation membership. It also records account settings, presence or activity information, and administrator actions to operate and manage the workspace.</p>
+        <p>Supabase provides authentication, the database, real-time messaging, and private storage for uploaded files and profile images. Cloudflare Pages hosts the public website. These providers process information to deliver the services they provide, which can include technical request information such as IP addresses. Your browser stores session information to keep you signed in, a theme preference, and temporarily an invitation code if you open an invitation link.</p>
+      </section>
+
+      <section aria-labelledby="access">
+        <h2 id="access">Who can access workspace data</h2>
+        <p>Application access controls limit conversations and attachments to authorized participants. Workspace administrators can manage invitations, memberships, and spaces, review member activity and audit records, and moderate or export eligible shared spaces they belong to. The administrator role does not give someone access to private direct messages or group chats they have not joined. People with privileged access to the Supabase project may have broader access to stored data for operating the service.</p>
+        <p>The service uses HTTPS in transit and access controls for stored content. Messages are not end-to-end encrypted. People who can see your content may save or share copies.</p>
+      </section>
+
+      <section aria-labelledby="retention">
+        <h2 id="retention">Retention and deletion</h2>
+        <p>The application has no automatic expiration for posted conversations or member accounts. Disabling an account or removing access does not automatically erase the account, profile, or past contributions. If you delete a message, the app clears its text and hides its attachments from ordinary access. A record that a message existed can remain. The cleanup job can remove marked files and expired unused uploads from storage when scheduled and running. Provider backups, logs, and copies already saved or exported may persist.</p>
+      </section>
+
+      <section aria-labelledby="contact">
+        <h2 id="contact">Contact the administrator or request deletion</h2>
+        <p>For privacy questions or to request deletion of your account, profile, messages, or uploads, contact your Jewgle Chat administrator. Reply through the channel where you received your invitation. If someone else invited you, ask them to connect you with the administrator. You can also use the support email shown for Jewgle Chat on the Google consent screen.</p>
+        <p>Ask for account deletion, deletion of specific data, or both. Identify the email address you use to sign in and describe what you want removed. The administrator may confirm that the account is yours before acting. The app has no self-service account deletion, and deletion requests are handled manually. Never send your password or an invitation code with your request.</p>
+      </section>
+    </main>
+    <footer class="auth-footer legal-footer">
+      <nav aria-label="Legal"><a href="/">Jewgle Chat home</a><a href="/terms">Terms of Service</a></nav>
+    </footer>
+  </body>
+</html>

@@ -4,6 +4,7 @@ import type { Session } from '@supabase/supabase-js'
 import { backendReady, errorText, rpc, supabase } from './api'
 import { AuthScreen, Brand, clearInvitation, takeInvitationFromLocation } from './Auth'
 import type { Membership } from './types'
+import { applyTheme, prefersDarkTheme } from './theme'
 import './style.css'
 
 const Workspace = lazy(() => import('./Workspace').then(module => ({ default: module.Workspace })))
@@ -14,14 +15,9 @@ function App() {
   const [membership, setMembership] = useState<Membership | null>(null)
   const [loaded, setLoaded] = useState(!backendReady)
   const [notice, setNotice] = useState('')
-  const [dark, setDark] = useState(() => localStorage.getItem('jewgle.theme') === 'dark' ||
-    (!localStorage.getItem('jewgle.theme') && matchMedia('(prefers-color-scheme: dark)').matches))
+  const [dark, setDark] = useState(prefersDarkTheme)
   const userId = identity?.user.id
-  useEffect(() => {
-    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
-    document.querySelector('meta[name=theme-color]')?.setAttribute('content', dark ? '#132018' : '#f7f9f6')
-    localStorage.setItem('jewgle.theme', dark ? 'dark' : 'light')
-  }, [dark])
+  useEffect(() => { applyTheme(dark) }, [dark])
   useEffect(() => {
     if (!backendReady) return
     const { data: auth } = supabase.auth.onAuthStateChange((_event, session) => {

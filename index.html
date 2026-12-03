@@ -11,5 +11,19 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>Jewgle Chat</title>
   </head>
-  <body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body>
+  <body>
+    <div id="root"></div>
+    <noscript>
+      <div class="auth-page">
+        <main class="legal-main">
+          <h1>Jewgle Chat</h1>
+          <p>Jewgle Chat is an invitation-only workspace for conversations and sharing images and files. Enable JavaScript to sign in.</p>
+        </main>
+        <footer class="auth-footer legal-footer">
+          <nav aria-label="Legal"><a href="/privacy">Privacy Policy</a><a href="/terms">Terms of Service</a></nav>
+        </footer>
+      </div>
+    </noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
 </html>

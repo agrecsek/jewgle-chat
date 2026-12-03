@@ -116,6 +116,9 @@ export function AuthScreen({ membership, onMember, dark, toggleTheme, notice }: 
         <span className="art-image-icon"><Image size={26} /></span>
       </aside>
     </div>
-    <footer className="auth-footer"><LockKeyhole size={13} /> Private workspace</footer>
+    <footer className="auth-footer">
+      <span className="auth-footer-status"><LockKeyhole size={13} /> Private workspace</span>
+      <nav aria-label="Legal"><a href="/privacy">Privacy Policy</a><a href="/terms">Terms of Service</a></nav>
+    </footer>
   </main>
 }

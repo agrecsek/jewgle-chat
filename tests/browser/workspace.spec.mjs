@@ -41,7 +41,8 @@ async function setup(page, signedIn = true) {
   const requests = []
   await page.route(appOrigin + '/**', async route => {
     const url = new URL(route.request().url())
-    const pathname = ['/', '/join', '/auth/callback'].includes(url.pathname) ? '/index.html' : url.pathname
+    const cleanPaths = { '/': '/index.html', '/join': '/index.html', '/auth/callback': '/index.html', '/privacy': '/privacy.html', '/terms': '/terms.html' }
+    const pathname = cleanPaths[url.pathname] ?? url.pathname
     const file = resolve(buildPath, '.' + pathname)
     const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.webmanifest': 'application/manifest+json', '.png': 'image/png' }
     if (!file.startsWith(buildPath + '/')) return route.abort()
@@ -214,4 +215,49 @@ test('PDF opens as a rendered canvas', async ({ page }) => {
   await page.getByRole('button', { name: 'Preview Map.pdf' }).click()
   await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible()
   await expect(page.locator('iframe, object, embed')).toHaveCount(0)
+})
+
+test('signed-out visitors can open both legal pages and keep their selected theme', async ({ page }) => {
+  await setup(page, false)
+  const serviceRequests = []
+  page.on('request', request => {
+    if (new URL(request.url()).hostname === 'fixture.supabase.co') serviceRequests.push(request.url())
+  })
+  await page.goto(appOrigin)
+  await expect(page.getByRole('link', { name: 'Privacy Policy' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Terms of Service' })).toBeVisible()
+  await page.getByRole('button', { name: 'Use dark mode' }).click()
+  await page.getByRole('link', { name: 'Privacy Policy' }).click()
+  await expect(page).toHaveURL(appOrigin + '/privacy')
+  await expect(page).toHaveTitle('Privacy Policy | Jewgle Chat')
+  await expect(page.getByRole('heading', { name: 'Contact the administrator or request deletion' })).toBeVisible()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await page.getByRole('button', { name: 'Use light mode' }).click()
+  await page.getByRole('link', { name: 'Terms of Service' }).click()
+  await expect(page).toHaveURL(appOrigin + '/terms')
+  await expect(page.getByRole('heading', { level: 1, name: 'Terms of Service' })).toBeVisible()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  expect(serviceRequests).toEqual([])
+  await page.getByRole('navigation', { name: 'Legal' }).getByRole('link', { name: 'Jewgle Chat home' }).click()
+  await expect(page.getByRole('button', { name: 'Sign in with Google' })).toBeEnabled()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+})
+
+test('public legal text and homepage links are present with JavaScript disabled', async ({ browser }) => {
+  const context = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 390, height: 844 } })
+  try {
+    const page = await context.newPage()
+    await setup(page, false)
+    await page.goto(appOrigin + '/privacy')
+    await expect(page.getByRole('heading', { level: 1, name: 'Privacy Policy' })).toBeVisible()
+    await expect(page.getByText(/does not request access to Gmail, Google Drive, or Google Contacts/)).toBeVisible()
+    expect(await page.locator('body').evaluate(body => body.scrollWidth)).toBeLessThanOrEqual(390)
+    await page.goto(appOrigin + '/terms')
+    await expect(page.getByRole('heading', { level: 1, name: 'Terms of Service' })).toBeVisible()
+    await page.goto(appOrigin)
+    await expect(page.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/privacy')
+    await expect(page.getByRole('link', { name: 'Terms of Service' })).toHaveAttribute('href', '/terms')
+  } finally {
+    await context.close()
+  }
 })

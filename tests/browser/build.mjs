@@ -5,7 +5,7 @@ import { build } from 'vite'
 const root = resolve('node_modules/.cache/jewgle-browser-source')
 const outDir = resolve('node_modules/.cache/jewgle-browser')
 await mkdir(root, { recursive: true })
-for (const entry of ['src', 'public', 'config', 'index.html', 'vite.config.ts', 'tsconfig.json']) {
+for (const entry of ['src', 'public', 'config', 'index.html', 'privacy.html', 'terms.html', 'vite.config.ts', 'tsconfig.json']) {
   await cp(entry, resolve(root, entry), { recursive: true, force: true })
 }
 await writeFile(resolve(root, 'supabase.client.json'), JSON.stringify({
