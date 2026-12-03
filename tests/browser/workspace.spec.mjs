@@ -1,0 +1,217 @@
+import { readFile } from 'node:fs/promises'
+import { resolve, extname } from 'node:path'
+import { test, expect } from '@playwright/test'
+
+const appOrigin = 'http://localhost:4173'
+const buildPath = resolve('node_modules/.cache/jewgle-browser')
+const image = await readFile(resolve('public/icon-192.png'))
+const pdf = (() => {
+  const drawing = '0.2 0.4 0.7 rg 24 24 150 160 re f'
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 220] /Resources << >> /Contents 4 0 R >>',
+    '<< /Length ' + drawing.length + ' >>\nstream\n' + drawing + '\nendstream',
+  ]
+  let file = '%PDF-1.4\n'
+  const offsets = objects.map((body, index) => {
+    const position = file.length
+    file += (index + 1) + ' 0 obj\n' + body + '\nendobj\n'
+    return position
+  })
+  const table = file.length
+  file += 'xref\n0 5\n0000000000 65535 f \n' + offsets.map(offset => String(offset).padStart(10, '0') + ' 00000 n \n').join('')
+  file += 'trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n' + table + '\n%%EOF\n'
+  return Buffer.from(file)
+})()
+const me = 'f44a83c8-9dbb-483d-8852-a1663669b92a'
+const member = 'e5a98ff0-4412-4967-b89d-8f1ab7013f72'
+const general = '41739cd3-fc88-4bd8-b486-9295b9f3a768'
+const projects = '8188a3e9-42a0-4a05-bca0-3e6db9c1636d'
+const welcome = 'f2d8de00-3927-4437-a7df-d0e5d41d8570'
+const now = () => new Date().toISOString()
+const entry = (id, body, sender = me, parent = null) => ({
+  id, conversation_id: general, parent_id: parent, sender_id: sender, body,
+  mention_ids: [], created_at: now(), edited_at: null, deleted_at: null,
+})
+const fixtureUser = { id: me, aud: 'authenticated', role: 'authenticated', app_metadata: { provider: 'google' }, user_metadata: {} }
+
+async function setup(page, signedIn = true) {
+  const messages = [entry(welcome, 'Weekend photo walk?', member)]
+  const files = []
+  const requests = []
+  await page.route(appOrigin + '/**', async route => {
+    const url = new URL(route.request().url())
+    const pathname = ['/', '/join', '/auth/callback'].includes(url.pathname) ? '/index.html' : url.pathname
+    const file = resolve(buildPath, '.' + pathname)
+    const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.webmanifest': 'application/manifest+json', '.png': 'image/png' }
+    if (!file.startsWith(buildPath + '/')) return route.abort()
+    const body = await readFile(file).catch(() => null)
+    return body ? route.fulfill({ body, contentType: types[extname(file)] ?? 'application/octet-stream' }) : route.fulfill({ status: 404 })
+  })
+  await page.routeWebSocket('wss://fixture.supabase.co/**', ws => {
+    ws.onMessage(data => {
+      const parsed = JSON.parse(data.toString())
+      const array = Array.isArray(parsed)
+      const message = array ? { join_ref: parsed[0], ref: parsed[1], topic: parsed[2], event: parsed[3], payload: parsed[4] } : parsed
+      if (!['phx_join', 'heartbeat', 'phx_leave'].includes(message.event)) return
+      const changes = message.payload?.config?.postgres_changes?.map((change, index) => ({ ...change, id: index })) ?? []
+      const payload = { status: 'ok', response: { postgres_changes: changes } }
+      ws.send(JSON.stringify(array ? [message.join_ref, message.ref, message.topic, 'phx_reply', payload] : { join_ref: message.join_ref, ref: message.ref, topic: message.topic, event: 'phx_reply', payload }))
+    })
+  })
+  await page.route('https://fixture.supabase.co/**', async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const path = url.pathname.split('/').at(-1)
+    const cors = { 'Access-Control-Allow-Origin': appOrigin, 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS' }
+    const reply = data => route.fulfill({ headers: cors, json: data })
+    if (request.method() === 'OPTIONS') return route.fulfill({ headers: cors, status: 204 })
+    if (url.pathname.startsWith('/storage/')) {
+      const attachment = files[Number(path)]
+      const pdfFile = attachment?.media_type === 'application/pdf'
+      return route.fulfill({ headers: cors, contentType: pdfFile ? 'application/pdf' : 'image/png', body: pdfFile ? pdf : image })
+    }
+    if (url.pathname === '/functions/v1/media') {
+      const body = request.postDataBuffer().toString('latin1')
+      const filename = /filename="([^"]+)"/.exec(body)?.[1] ?? 'Uploaded.png'
+      const caption = /name="caption"\r\n\r\n([^\r]+)/.exec(body)?.[1] ?? ''
+      const pdfFile = filename.endsWith('.pdf')
+      const file = { id: String(files.length + 1), object_path: 'sample/' + files.length, filename, category: pdfFile ? 'document' : 'image', media_type: pdfFile ? 'application/pdf' : 'image/png',
+        bytes: image.length, created_at: now(), caption, pixelated: false, uploader_id: me, removed_at: null, message_id: null }
+      files.push(file)
+      return reply(file)
+    }
+    if (url.pathname.startsWith('/auth/')) return reply(fixtureUser)
+    if (url.pathname.includes('/rpc/')) {
+      const args = request.postDataJSON()
+      requests.push({ name: path, args })
+      if (path === 'membership') return reply('admin')
+      if (path === 'message_page') return reply(messages.filter(item => item.conversation_id === args.room && item.parent_id === args.parent).reverse())
+      if (path === 'send_message') {
+        const sent = entry(args.message, args.content, me, args.parent)
+        messages.push(sent)
+        for (const file of files) if (args.attachment_ids.includes(file.id)) file.message_id = sent.id
+        return reply(sent)
+      }
+      if (path === 'search_messages') return reply(messages.filter(item => item.body.toLowerCase().includes(args.query.toLowerCase())))
+      if (path === 'thread_counts') return reply([{ parent_id: welcome, replies: messages.filter(item => item.parent_id === welcome).length }])
+      if (path === 'media_page') return reply(files.filter(file => file.message_id && (args.category_value === 'all' || args.category_value === 'image')))
+      if (path === 'admin_members') return reply([])
+      if (path === 'admin_storage') return reply([{ used_bytes: 0, budget_bytes: 891289600, shared_files: [] }])
+      if (path === 'create_invite') return reply([{ code: '13187d307d424e788937bfcb1f3bbee8' }])
+      if (path === 'room_summary') return reply([{ conversation_id: general, unread: 0, read_at: now(), last_message: now() }])
+      return reply(null)
+    }
+    if (path === 'conversations') return reply([general, projects].map((id, index) => ({ id, kind: 'space', title: index ? 'Projects' : 'General', deleted_at: null, archived_at: null })))
+    if (path === 'spaces') return reply([general, projects].map((id, index) => ({ id, name: index ? 'Projects' : 'General', icon: index ? '✦' : '#', description: '', join_by_default: true })))
+    if (path === 'profiles') return reply([[me, 'Sam Lee'], [member, 'Maya Chen']].map(([id, display_name]) => ({ id, display_name, status: '', availability: 'online', avatar_url: null, avatar_path: null })))
+    if (path === 'conversation_members') return reply([general, projects].flatMap(conversation_id => [me, member].map(user_id => ({ conversation_id, user_id, removed_at: null, muted: false, pinned: false }))))
+    if (path === 'app_settings') return reply({ registrations_open: true, image_bytes: 5242880, file_bytes: 10485760, video_bytes: 26214400,
+      attachments_per_message: 5, storage_budget: 891289600, allowed_extensions: ['png', 'gif', 'webp', 'txt', 'pdf'] })
+    if (path === 'message_attachments') return reply(files.filter(file => file.message_id))
+    if (path === 'user_settings') return reply({ desktop_notifications: false })
+    return reply([])
+  })
+  if (signedIn) {
+    const payload = Buffer.from(JSON.stringify({ sub: me, exp: Math.floor(Date.now() / 1000) + 3600, role: 'authenticated' })).toString('base64url')
+    await page.addInitScript(({ fixtureUser, payload }) => {
+      localStorage.setItem('sb-fixture-auth-token', JSON.stringify({
+        access_token: 'eyJhbGciOiJIUzI1NiJ9.' + payload + '.test', refresh_token: 'fixture-session',
+        user: fixtureUser, expires_at: Math.floor(Date.now() / 1000) + 3600, token_type: 'bearer',
+      }))
+    }, { fixtureUser, payload })
+  }
+  return requests
+}
+
+test('Google sign-in page, invitation capture and light/dark states', async ({ page }) => {
+  await setup(page, false)
+  await page.goto(appOrigin + '/join?code=13187d307d424e788937bfcb1f3bbee8')
+  await expect(page.getByRole('heading', { name: 'You’re invited.' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Sign in with Google' })).toBeEnabled()
+  await expect(page).toHaveURL(appOrigin + '/join')
+  await page.getByRole('button', { name: 'Use dark mode' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await page.getByRole('button', { name: 'I have an invitation code' }).click()
+  await expect(page.getByLabel('Invitation code')).toHaveValue('13187d307d424e788937bfcb1f3bbee8')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible()
+  expect(await page.locator('body').evaluate(body => body.scrollWidth)).toBeLessThanOrEqual(390)
+})
+
+test('desktop sends messages, opens a thread, searches and generates an invitation', async ({ page }) => {
+  const requests = await setup(page)
+  await page.goto(appOrigin)
+  await expect(page.getByText('Weekend photo walk?')).toBeVisible()
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true })
+  await composer.fill('I can bring a camera')
+  await composer.press('Enter')
+  await expect(page.getByRole('article').getByText('I can bring a camera', { exact: true })).toBeVisible()
+  await expect(composer).toHaveValue('')
+  await page.getByRole('article').filter({ hasText: 'Weekend photo walk?' }).hover()
+  await page.getByRole('article').filter({ hasText: 'Weekend photo walk?' }).getByRole('button', { name: 'Reply in thread' }).click()
+  await expect(page.getByRole('region', { name: 'Thread' })).toBeVisible()
+  const reply = page.getByRole('region', { name: 'Thread' }).getByRole('textbox', { name: 'Message', exact: true })
+  await reply.fill('Meet around noon?')
+  await reply.press('Enter')
+  await expect(page.getByRole('article').getByText('Meet around noon?', { exact: true })).toBeVisible()
+  expect(requests.some(call => call.name === 'send_message' && call.args.parent === welcome)).toBe(true)
+  await page.getByRole('button', { name: 'Close thread' }).click()
+  const search = page.getByRole('searchbox', { name: 'Search messages' })
+  await search.fill('camera')
+  await search.press('Enter')
+  await expect(page.getByText('Results for')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Open', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Administration' }).click()
+  await page.getByRole('button', { name: 'Generate invitation' }).click()
+  await expect(page.getByRole('textbox', { name: 'Invitation link', exact: true })).toHaveValue(appOrigin + '/join?code=13187d307d424e788937bfcb1f3bbee8')
+})
+
+test('mobile clipboard and drag-and-drop attachments, gallery, zoom, and back navigation', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const requests = await setup(page)
+  await page.goto(appOrigin)
+  await page.getByRole('button', { name: 'General', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Use camera' })).toBeVisible()
+  await page.getByRole('textbox', { name: 'Message', exact: true }).evaluate((node, base64) => {
+    const transfer = new DataTransfer()
+    transfer.items.add(new File([Uint8Array.from(atob(base64), char => char.charCodeAt(0))], 'clipboard.png', { type: 'image/png' }))
+    node.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, clipboardData: transfer, cancelable: true }))
+  }, image.toString('base64'))
+  await page.locator('.composer').evaluate((node, base64) => {
+    const transfer = new DataTransfer()
+    transfer.items.add(new File([Uint8Array.from(atob(base64), char => char.charCodeAt(0))], 'drop.png', { type: 'image/png' }))
+    node.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: transfer, cancelable: true }))
+  }, image.toString('base64'))
+  await page.getByLabel('Caption for clipboard.png').fill('From the board')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect(page.getByText('From the board', { exact: true })).toBeVisible()
+  expect(requests.some(call => call.name === 'send_message' && call.args.content === '' && call.args.attachment_ids.length === 2)).toBe(true)
+  await page.getByRole('button', { name: 'Files and media' }).click()
+  await page.getByRole('button', { name: 'Images', exact: true }).click()
+  const gallery = page.getByRole('dialog', { name: 'Files & media' })
+  await gallery.getByRole('button', { name: 'Preview clipboard.png' }).click()
+  const viewer = page.getByRole('dialog', { name: 'clipboard.png' })
+  await expect(viewer.getByRole('img', { name: 'From the board' })).toBeVisible()
+  await viewer.getByRole('button', { name: 'Zoom in' }).click()
+  await expect(viewer.getByText('125%')).toBeVisible()
+  const next = viewer.getByRole('button', { name: 'Next image' })
+  await (await next.isEnabled() ? next : viewer.getByRole('button', { name: 'Previous image' })).click()
+  await expect(page.getByRole('dialog', { name: 'drop.png' })).toBeVisible()
+  await page.getByRole('dialog', { name: 'drop.png' }).getByRole('button', { name: 'Close', exact: true }).click()
+  await gallery.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.getByRole('button', { name: 'Back to conversations' }).click()
+  await expect(page.getByRole('button', { name: 'Projects', exact: false })).toBeVisible()
+  expect(await page.locator('body').evaluate(body => body.scrollWidth)).toBeLessThanOrEqual(390)
+})
+
+test('PDF opens as a rendered canvas', async ({ page }) => {
+  await setup(page)
+  await page.goto(appOrigin)
+  await expect(page.getByText('Weekend photo walk?')).toBeVisible()
+  await page.locator('.composer input[type=file]').first().setInputFiles({ name: 'Map.pdf', mimeType: 'application/pdf', buffer: pdf })
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await page.getByRole('button', { name: 'Preview Map.pdf' }).click()
+  await expect(page.getByRole('img', { name: 'Page 1 of 1' })).toBeVisible()
+  await expect(page.locator('iframe, object, embed')).toHaveCount(0)
+})
