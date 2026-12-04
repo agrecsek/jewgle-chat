@@ -69,20 +69,23 @@ test('live local Supabase Auth, PostgreSQL, Realtime, Edge upload and private St
   }
   const [admin, alice, bob, charlie, outsider] = await Promise.all(['admin','alice','bob','charlie','outsider'].map(identity))
   await db.query('select private.bootstrap_admin($1)', [admin.id])
-  const expiry = new Date(Date.now() + 86400000).toISOString()
-  const [{ code }] = await expected(admin.client.rpc('create_invite', { maximum: 2, expires: expiry }))
-  assert.equal(await expected(alice.client.rpc('redeem_invite', { code })), 'member')
-  // Both contenders hit the same invite with one remaining redemption.
-  const results = await Promise.all([bob, charlie].map(account => expected(account.client.rpc('redeem_invite', { code }))))
-  assert.deepEqual([...results].sort(), ['invalid', 'member'])
-  const reader = results[0] === 'member' ? bob : charlie
-  const rejected = results[0] === 'member' ? charlie : bob
+  const general = await expected(admin.client.rpc('create_space', {
+    space_name: 'Integration test space', space_icon: '#', details: '', default_join: false,
+  }))
+  const invite = account => expected(operator.rpc('prepare_space_email_invite', {
+    actor: admin.id, room: general, target_email: account.email,
+  }))
+  const aliceInvite = await invite(alice)
+  assert.equal((await expected(charlie.client.rpc('accept_space_email_invite', { token: aliceInvite.token }))).status, 'wrong_account')
+  assert.equal((await expected(alice.client.rpc('accept_space_email_invite', { token: aliceInvite.token }))).status, 'accepted')
+  const recipientInvite = await invite(bob)
+  const results = await Promise.all([bob, bob].map(account => expected(account.client.rpc('accept_space_email_invite', { token: recipientInvite.token }))))
+  assert.deepEqual(results.map(item => item.status).sort(), ['accepted', 'unavailable'])
+  const reader = bob
+  const rejected = charlie
   assert.equal(await expected(reader.client.rpc('membership')), 'member')
   assert.equal(await expected(rejected.client.rpc('membership')), 'invite')
-  assert.equal((await reader.client.rpc('create_invite', { maximum: 1, expires: expiry })).error?.code, '42501')
-  const general = await expected(admin.client.rpc('create_space', {
-    space_name: 'Integration test space', space_icon: '#', details: '', default_join: false, initial_members: [alice.id, reader.id],
-  }))
+  assert.ok((await reader.client.rpc('create_invite', { maximum: 1, expires: new Date().toISOString() })).error)
   const id = crypto.randomUUID()
   const incoming = awaitChange(reader.client, 'messages', 'conversation_id=eq.' + general, 'INSERT', row => row.id === id)
   t.after(incoming.dispose)
@@ -142,5 +145,9 @@ test('live local Supabase Auth, PostgreSQL, Realtime, Edge upload and private St
   await expected(admin.client.rpc('admin_member', { account: reader.id, operation: 'ban' }))
   assert.deepEqual(await expected(reader.client.rpc('message_page', { room: general })), [])
   assert.ok((await reader.client.storage.from('jewgle-media').download(mediaKey)).error, 'The existing token cannot read storage after a ban')
-  assert.equal(await expected(reader.client.rpc('redeem_invite', { code })), 'disabled')
+  const privateSpace = await expected(admin.client.rpc('create_space', { space_name: 'Invitation test', space_icon: '#', details: '', default_join: false }))
+  const disabledInvite = await expected(operator.rpc('prepare_space_email_invite', {
+    actor: admin.id, room: privateSpace, target_email: reader.email,
+  }))
+  assert.equal((await expected(reader.client.rpc('accept_space_email_invite', { token: disabledInvite.token }))).status, 'disabled')
 })

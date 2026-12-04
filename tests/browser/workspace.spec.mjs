@@ -28,6 +28,7 @@ const member = 'e5a98ff0-4412-4967-b89d-8f1ab7013f72'
 const general = '41739cd3-fc88-4bd8-b486-9295b9f3a768'
 const projects = '8188a3e9-42a0-4a05-bca0-3e6db9c1636d'
 const welcome = 'f2d8de00-3927-4437-a7df-d0e5d41d8570'
+const invitationToken = 'a'.repeat(64)
 const now = () => new Date().toISOString()
 const entry = (id, body, sender = me, parent = null) => ({
   id, conversation_id: general, parent_id: parent, sender_id: sender, body,
@@ -35,7 +36,7 @@ const entry = (id, body, sender = me, parent = null) => ({
 })
 const fixtureUser = { id: me, aud: 'authenticated', role: 'authenticated', app_metadata: { provider: 'google' }, user_metadata: {} }
 
-async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin', failFirstUpload = false } = {}) {
+async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin', failFirstUpload = false, failFirstInvitation = false, invitationStatus = 'accepted' } = {}) {
   const spaces = emptySpaces ? [] : [
     { id: general, name: 'Photo club', icon: '#', description: '', join_by_default: false },
     { id: projects, name: 'Planning', icon: '✦', description: '', join_by_default: false },
@@ -48,6 +49,8 @@ async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin
   const messages = [entry(welcome, 'Weekend photo walk?', member)]
   const files = []
   const requests = []
+  let failInvitation = failFirstInvitation
+  const invitations = []
   let failUpload = failFirstUpload
   await page.route(appOrigin + '/**', async route => {
     const url = new URL(route.request().url())
@@ -81,6 +84,15 @@ async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin
       const attachment = files[Number(path)]
       const pdfFile = attachment?.media_type === 'application/pdf'
       return route.fulfill({ headers: cors, contentType: pdfFile ? 'application/pdf' : 'image/png', body: pdfFile ? pdf : image })
+    }
+    if (url.pathname === '/functions/v1/space-invitations') {
+      const args = request.postDataJSON()
+      requests.push({ name: 'space-invitations', args })
+      const status = failInvitation ? 'failed' : 'sent'
+      failInvitation = false
+      if (args.resend) invitations[0].delivery = status
+      else for (const email of args.emails) invitations.push({ id: crypto.randomUUID(), recipient: email, status: 'pending', delivery: status, expires_at: now() })
+      return reply({ results: [{ status }] })
     }
     if (url.pathname === '/functions/v1/media') {
       if (failUpload) {
@@ -133,7 +145,12 @@ async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin
       if (path === 'media_page') return reply(files.filter(file => file.message_id && (args.category_value === 'all' || args.category_value === 'image')))
       if (path === 'admin_members') return reply([])
       if (path === 'admin_storage') return reply([{ used_bytes: 0, budget_bytes: 891289600, shared_files: [] }])
-      if (path === 'create_invite') return reply([{ code: '13187d307d424e788937bfcb1f3bbee8' }])
+      if (path === 'space_email_invitations') return reply(invitations)
+      if (path === 'revoke_space_email_invite') {
+        invitations.find(invitation => invitation.id === args.invite).status = 'revoked'
+        return reply(true)
+      }
+      if (path === 'accept_space_email_invite') return reply({ status: invitationStatus, space_id: projects, role })
       if (path === 'room_summary') return reply([{ conversation_id: general, unread: 0, read_at: now(), last_message: now() }])
       return reply(null)
     }
@@ -161,20 +178,19 @@ async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin
 
 test('Google sign-in page, invitation capture and light/dark states', async ({ page }) => {
   await setup(page, false)
-  await page.goto(appOrigin + '/join?code=13187d307d424e788937bfcb1f3bbee8')
+  await page.goto(appOrigin + '/join#invite=' + invitationToken)
   await expect(page.getByRole('heading', { name: 'You’re invited.' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Sign in with Google' })).toBeEnabled()
   await expect(page).toHaveURL(appOrigin + '/join')
   await page.getByRole('button', { name: 'Use dark mode' }).click()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
-  await page.getByRole('button', { name: 'I have an invitation code' }).click()
-  await expect(page.getByLabel('Invitation code')).toHaveValue('13187d307d424e788937bfcb1f3bbee8')
+  await expect(page.getByLabel('Invitation code')).toHaveCount(0)
   await page.setViewportSize({ width: 390, height: 844 })
-  await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Sign in with Google' })).toBeVisible()
   expect(await page.locator('body').evaluate(body => body.scrollWidth)).toBeLessThanOrEqual(390)
 })
 
-test('desktop sends messages, opens a thread, searches and generates an invitation', async ({ page }) => {
+test('desktop sends messages, opens a thread, searches and sends a space invitation', async ({ page }) => {
   const requests = await setup(page)
   await page.goto(appOrigin)
   await expect(page.getByText('Weekend photo walk?')).toBeVisible()
@@ -198,8 +214,46 @@ test('desktop sends messages, opens a thread, searches and generates an invitati
   await expect(page.getByText('Results for')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Open', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Administration' }).click()
-  await page.getByRole('button', { name: 'Generate invitation' }).click()
-  await expect(page.getByRole('textbox', { name: 'Invitation link', exact: true })).toHaveValue(appOrigin + '/join?code=13187d307d424e788937bfcb1f3bbee8')
+  await page.getByLabel('Invitation space').selectOption(general)
+  await page.getByLabel('Email addresses').fill('guest@example.com')
+  await page.getByRole('button', { name: 'Send invitations' }).click()
+  await expect(page.getByText('Invitation sent.')).toBeVisible()
+  await expect(page.getByText('guest@example.com')).toBeVisible()
+})
+
+test('space owner selects a workspace member and retries or revokes a failed invitation', async ({ page }) => {
+  const requests = await setup(page, true, { role: 'member', failFirstInvitation: true })
+  await page.goto(appOrigin)
+  await page.getByRole('button', { name: 'Add people', exact: true }).click()
+  await page.getByLabel('Find workspace members').fill('may')
+  await page.getByRole('button', { name: 'Maya Chen', exact: true }).click()
+  await page.getByLabel('Email addresses').fill('first@example.com, second@example.com')
+  await page.getByRole('button', { name: 'Send invitations' }).click()
+  await expect(page.getByText('Email delivery failed. Use Retry beside the invitation.')).toBeVisible()
+  expect(requests.find(item => item.name === 'space-invitations').args).toEqual({
+    room: general, emails: ['first@example.com', 'second@example.com'], members: [member],
+  })
+  const invitation = page.getByRole('listitem').filter({ hasText: 'first@example.com' })
+  await invitation.getByRole('button', { name: 'Retry' }).click()
+  await expect(invitation.getByText(/Pending · Sent/)).toBeVisible()
+  await invitation.getByRole('button', { name: 'Revoke' }).click()
+  await page.getByRole('button', { name: 'Confirm revocation' }).click()
+  await expect(invitation.getByText('Revoked')).toBeVisible()
+})
+
+test('opening an email invitation takes the authenticated recipient to the invited space', async ({ page }) => {
+  const requests = await setup(page, true, { role: 'member' })
+  await page.goto(appOrigin + '/join#invite=' + invitationToken)
+  await expect(page).toHaveURL(appOrigin + '/?space=' + projects)
+  await expect(page.getByRole('region', { name: 'Planning' })).toBeVisible()
+  expect(requests.find(item => item.name === 'accept_space_email_invite').args).toEqual({ token: invitationToken })
+})
+
+test('opening an invitation with the wrong Google account offers account switching', async ({ page }) => {
+  await setup(page, true, { role: 'member', invitationStatus: 'wrong_account' })
+  await page.goto(appOrigin + '/join#invite=' + invitationToken)
+  await expect(page.getByRole('heading', { name: 'Could not join the space.' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Use a different Google account' })).toBeVisible()
 })
 
 test('mobile clipboard and drag-and-drop attachments, gallery, zoom, and back navigation', async ({ page }) => {

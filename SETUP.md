@@ -63,7 +63,7 @@ Owners can invite current active members separately.
 8. Allow creation of Auth user records for Google OAuth. An Auth user record without an active Jewgle Chat membership has no access to the workspace, member directory, search, or private Storage.
 9. In Supabase **Authentication → URL Configuration**, set **Site URL** to the final Pages origin. Add the exact redirect URL `https://YOUR_SITE.pages.dev/auth/callback`. During local development with the hosted project, also add `http://localhost:5173/auth/callback`. Use exact origins and paths for production. [Supabase Google sign-in configuration](https://supabase.com/docs/guides/auth/social-sign-in/auth-google) [Google Auth Platform](https://console.cloud.google.com/auth/overview)
 
-Google handles account recovery and email verification. Invitation links are shared directly, so registration and account recovery do not depend on Supabase's free email delivery quota.
+Google handles account recovery and email verification. Jewgle Chat sends space invitations through Resend, independently of Supabase Auth email quotas.
 
 ## 3. Deploy private media functions
 
@@ -135,7 +135,7 @@ The job clears abandoned upload reservations and bytes explicitly removed by an 
 ## 4. Create the first administrator
 
 1. Run the app locally with `.env.local` or deploy it following [DEPLOYMENT.md](DEPLOYMENT.md).
-2. Sign in with the Google account that should administer the workspace. You will see the invitation form on your first sign-in.
+2. Sign in with the Google account that should administer the workspace. You will see an invitation-required screen on your first sign-in.
 3. In the Supabase dashboard, open **Authentication → Users**, select that account and copy its User UID. Confirm the Google identity belongs to the account holder.
 4. As the database owner, run this once in the **SQL Editor** after replacing the placeholder.
 
@@ -143,10 +143,36 @@ The job clears abandoned upload reservations and bytes explicitly removed by an 
    select private.bootstrap_admin('PASTE_AUTH_USER_UID'::uuid);
    ```
 
-5. Reload Jewgle Chat. **Administration** is now available. Open **Invitations**, choose the use limit and expiration, and click **Generate invitation**. Copy the link or code while it is displayed and share it only with intended friends. Later, you can revoke it and create a replacement.
-6. Each friend opens the link and signs in with Google. The app enrolls them and adds them to active spaces that have automatic enrollment enabled. Returning members can use the ordinary app URL.
+5. Reload Jewgle Chat. **Administration** is now available. Create a space using **+** beside **Spaces**, or open a space you manage. After configuring invitation delivery, use **Add people** to email invitations.
 
-## 5. Test against real services
+## 5. Enable space email invitations
+
+### Set up the sender
+
+1. Create a Resend Free account. For delivery to other people, use a domain or subdomain you already control, such as `notify.example.org`. Resend's test sender only sends to the email address on your Resend account. The app can keep its existing `pages.dev` address. [Resend Free plan](https://resend.com/pricing) · [Test-sender restriction](https://resend.com/docs/knowledge-base/403-error-resend-dev-domain)
+2. In Resend, open **Domains → Add Domain**. Add the sender domain, copy the DNS records Resend provides to your DNS provider, then click **Verify DNS Records** in Resend. Keep any existing Cloudflare Pages records. Leave click and open tracking disabled so Resend delivers the original invitation link. [Resend domain setup](https://resend.com/docs/dashboard/domains/introduction)
+3. In Resend, open **API Keys → Create API Key**. Choose **Sending access**, restrict the key to your verified domain, and copy it for the next step. [Resend API keys](https://resend.com/docs/dashboard/api-keys/introduction)
+
+### Configure and deploy the Edge Function
+
+4. In your **jewgle** Supabase project, open **Edge Functions → Secrets** and add these entries.
+
+   | Name | Value |
+   | --- | --- |
+   | `RESEND_API_KEY` | The sending key from Resend |
+   | `INVITE_FROM_EMAIL` | `Jewgle Chat <invites@notify.example.org>` using your verified domain |
+   | `INVITE_APP_ORIGIN` | `https://jewgle-chat.pages.dev` with no trailing slash |
+
+   Supabase provides the built-in Edge Function credentials. Keep the Resend key in Edge Function Secrets. [Supabase function secrets](https://supabase.com/docs/guides/functions/secrets)
+5. Open **Edge Functions → Deploy a new function → Via Editor**. Name it `space-invitations`. Replace `index.ts` with the [entry point](supabase/functions/space-invitations/index.ts). Add a second file named `email.ts` and paste the [email template and delivery helper](supabase/functions/space-invitations/email.ts). Deploy, then open **Details** for the function and turn off **Verify JWT with legacy secret**. The function checks the caller's session with Supabase Auth before performing any invitation operations. [Supabase Dashboard deployment](https://supabase.com/docs/guides/functions/quickstart-dashboard)
+
+### Activate the database changes and publish the frontend
+
+6. Once the Edge Function and secrets are ready, open **SQL Editor → New query** in **jewgle**. Paste all of [202612040002_space_email_invitations.sql](supabase/migrations/202612040002_space_email_invitations.sql) and click **Run** once. Apply earlier migrations first if any are pending. This step disables legacy shared invitation links immediately. Existing accounts and memberships stay in place.
+7. Merge the frontend changes and wait for the Cloudflare Pages production deployment. Open a space you manage, select **Add people**, and send a test invitation. Open it in a separate browser profile and sign in with the invited Google account. Confirm the requested space opens. If delivery fails, check Resend's email activity and the Supabase function logs, correct the configuration, then use **Retry** beside the invitation after one minute.
+8. Owners and administrators can view, resend, and revoke invitations from **Add people**. Administrators can also open **Administration → Invitations** and select a space. Resending makes the previous link unusable and starts a fresh seven-day period. A new workspace member joins the invited space plus any active spaces with automatic membership enabled. Existing workspace members gain access to the invited space.
+
+## 6. Test against real services
 
 The local integration script uses throwaway Auth accounts and verifies the PostgREST, Realtime, Edge upload, and Storage paths of a running local Supabase stack. Run it against a freshly migrated local database used only for testing.
 
@@ -159,8 +185,8 @@ If you installed the CLI outside your PATH, set `SUPABASE_CLI` to its executable
 
 For acceptance on your hosted app:
 
-1. Bootstrap the first admin. Generate a link limited to two registrations. Open it in separate browser profiles and use two other Google accounts. Confirm both join the workspace and can sign back in without an invitation.
+1. Bootstrap the first admin. Invite two Google addresses from a space. Open each email in a separate browser profile and sign in with the matching Google account. Confirm both open the intended space and can sign back in without an invitation.
 2. Create a space with both users as members and open it as both users. Send a message, upload images, reply in a thread, react, refresh, then sign out and in. Verify the receiving browser updates without refresh. Check unread indicators from another room.
 3. Open a direct chat between those two users. Upload an image, open the Files & media gallery, and copy the attachment object's path using the database owner view. Verify an authenticated nonparticipant cannot download the path through Storage or find the message using global search. Repeat in a restricted space. Verify the administrator cannot read a direct chat they did not join.
-4. Generate an invitation expiring shortly and a separate invitation that you revoke. Verify both fail. Try a third new Google account with the full link and verify access is denied. Verify a regular member cannot open admin RPCs. Disable one member while they are signed in and verify the workspace closes, direct API reads stop, and redemption stays blocked.
+4. Revoke a pending invitation and verify that its link no longer works. Forward a different pending invitation to a third Google account and verify access is denied. Verify a regular member cannot open admin RPCs. Disable one member while they are signed in and verify the workspace closes, direct API reads stop, and redemption stays blocked.
 5. Check image pasting, drag and drop, multiple files, camera/photo selection, GIF animation, pixel art, file-size rejection, and download on actual mobile and desktop browsers. Verify theme switching, installability, and sign-out.

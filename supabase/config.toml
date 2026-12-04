@@ -5,3 +5,6 @@ verify_jwt = false
 
 [functions.media-cleanup]
 verify_jwt = false
+
+[functions.space-invitations]
+verify_jwt = false
