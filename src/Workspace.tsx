@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AtSign, Bell, BellOff, ChevronDown, ChevronLeft, CircleHelp, FolderOpen, Hash, House, Inbox, LogOut, MailPlus, Menu, MessageCircle, Moon, Pin, Plus, Search, Settings, Shield, Sparkles, Star, Sun, Users, X } from 'lucide-react'
+import { AtSign, Bell, BellOff, ChevronDown, ChevronLeft, CircleHelp, FolderOpen, Hash, House, Inbox, LogOut, MailPlus, Menu, MessageCircle, Moon, Pencil, Pin, Plus, Search, Settings, Shield, Sparkles, Star, Sun, Users, X } from 'lucide-react'
 import { errorText, rpc, storage, supabase } from './api'
 import { Admin } from './Admin'
 import { SpaceInvitations } from './SpaceInvitations'
-import { SpaceEditor } from './SpaceEditor'
+import { SpaceEditor, SpaceMembers } from './SpaceEditor'
 import { Brand } from './Auth'
 import { useDirectory } from './chatData'
 import { Conversation, MessageBody } from './Conversation'
@@ -36,7 +36,7 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme }: { u
   const [mobileRoom, setMobileRoom] = useState(false)
   const [sidebarWidth, setSidebarWidth] = useState(269)
   const [sections, setSections] = useState({ direct: true, space: true })
-  const [dialog, setDialog] = useState<'new' | 'profile' | 'admin' | 'files' | 'members' | 'help' | 'new-space' | 'space-settings' | 'add-people' | ''>('')
+  const [dialog, setDialog] = useState<'new' | 'profile' | 'admin' | 'files' | 'members' | 'help' | 'new-space' | 'space-settings' | 'space-details' | 'leave-space' | 'add-people' | ''>('')
   const [inspected, setInspected] = useState<Profile>()
   const [thread, setThread] = useState<Message>()
   const [threadAnchor, setThreadAnchor] = useState<Message>()
@@ -46,6 +46,8 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme }: { u
   const [disconnected, setDisconnected] = useState(!navigator.onLine)
   const [realtimeState, setRealtimeState] = useState('CONNECTING')
   const [accountMenu, setAccountMenu] = useState(false)
+  const [leavePending, setLeavePending] = useState(false)
+  const [leaveError, setLeaveError] = useState('')
   const [roomMenu, setRoomMenu] = useState(false)
   const [presence, setPresence] = useState<Record<string, string>>({})
   const [typing, setTyping] = useState<Record<string, Typing>>({})
@@ -95,8 +97,17 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme }: { u
     } else if (myRooms[0]) setSelected(myRooms[0].id)
   }, [loaded, myRooms, initialSpace])
   useEffect(() => {
-    if (loaded && selected && !current) { setSelected(''); setMobileRoom(false); setThread(undefined); setDialog(''); setViewer(undefined) }
-  }, [loaded, current, selected])
+    if (loaded && selected && !current) {
+      setSelected(myRooms[0]?.id ?? '')
+      setMobileRoom(false)
+      setThread(undefined)
+      setAnchor(undefined)
+      setThreadAnchor(undefined)
+      setMode('home')
+      setDialog('')
+      setViewer(undefined)
+    }
+  }, [loaded, current, selected, myRooms])
   useEffect(() => {
     let directoryTimer = 0
     let summaryTimer = 0
@@ -139,8 +150,9 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme }: { u
     const status = () => { setForeground(activeNow()); setDisconnected(!navigator.onLine); heartbeat(); if (activeNow()) updateDirectory() }
     const reconnect = () => { status(); updateDirectory(); void fetchPresence() }
     const channel = supabase.channel('workspace:' + userId)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'conversation_members', filter: 'user_id=eq.' + userId }, updateDirectory)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'conversation_members' }, updateDirectory)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, updateDirectory)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'spaces' }, updateDirectory)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, updateDirectory)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, event => {
         updateSummary()
@@ -248,7 +260,8 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme }: { u
     (summaries[b.id]?.last_message ?? '').localeCompare(summaries[a.id]?.last_message ?? '') || roomTitle(a).localeCompare(roomTitle(b))
   const sorted = [...myRooms].sort(sortRooms)
   const mySpaces = sorted.filter(room => room.kind === 'space')
-  const canManageCurrent = current?.kind === 'space' && (role === 'admin' || current.created_by === userId)
+  const canControlCurrent = current?.kind === 'space' && (role === 'admin' || current.created_by === userId)
+  const canManageCurrent = current?.kind === 'space' && (canControlCurrent || myMembership?.space_role === 'manager')
   const renderRoom = (room: Room) => {
     const title = roomTitle(room)
     const partner = room.kind === 'direct' ? members.find(member => member.conversation_id === room.id && member.user_id !== userId)?.user_id : undefined
@@ -336,6 +349,7 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme }: { u
           <RoomIcon room={current} symbol={spaces[current.id]?.icon} large />
           <div className="room-heading"><b>{roomTitle(current)}</b><button type="button" onClick={() => setDialog('members')}>{roomMembers.length} {roomMembers.length === 1 ? 'member' : 'members'}</button></div>
           <div className="room-controls">
+            {current.kind === 'space' && <IconButton label="Edit space details" onClick={() => setDialog('space-details')}><Pencil size={17} /></IconButton>}
             {canManageCurrent && <IconButton label="Add people" onClick={() => setDialog('add-people')}><MailPlus size={18} /></IconButton>}
             <button type="button" className="files-trigger" aria-label="Files and media" onClick={() => setDialog('files')}><FolderOpen size={19} /><span>Files &amp; media</span></button>
             <IconButton label="Search this conversation" onClick={() => search(current.id)}><Search size={20} /></IconButton>
@@ -345,6 +359,9 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme }: { u
                 <button type="button" onClick={() => { setWithin(current.id); selectMode('pinned') }}><Pin size={16} /> Pinned messages</button>
                 <button type="button" onClick={() => { setRoomMenu(false); setDialog('members') }}><Users size={16} /> View members</button>
                 {canManageCurrent && <button type="button" onClick={() => { setRoomMenu(false); setDialog('space-settings') }}><Settings size={16} /> Manage space</button>}
+                {current.kind === 'space' && <button type="button" className="danger-text" onClick={() => {
+                  setRoomMenu(false); setLeaveError(''); setDialog('leave-space')
+                }}><LogOut size={16} /> Leave space</button>}
               </div>}
             </div>
           </div>
@@ -354,35 +371,56 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme }: { u
             <Conversation key={current.id + (anchor?.id ?? '')} room={current.id} active={foreground && (!matchMedia('(max-width: 790px)').matches || mobileRoom)} title={roomTitle(current)}
               userId={userId} profiles={profiles} roomProfiles={roomProfiles} settings={config} archived={!!current.archived_at} moderator={role === 'admin' && current.kind === 'space'}
               readAt={summaries[current.id]?.read_at} anchor={anchor} onRead={markRead} onThread={message => { setThreadAnchor(undefined); setThread(message) }} onProfile={showProfile}
-              onViewer={setViewer} report={report} online={online} typingNames={statusList(null)} typing={() => type(null)} />
+              onJump={openResult} onViewer={setViewer} report={report} online={online} typingNames={statusList(null)} typing={() => type(null)} />
           </section>
           {thread && <section className="thread-panel" aria-label="Thread">
             <header><div><MessageCircle size={19} /><b>Thread</b></div><IconButton label="Close thread" onClick={() => setThread(undefined)}><X size={20} /></IconButton></header>
-            <Conversation key={thread.id} room={current.id} parent={thread} anchor={threadAnchor} active={foreground} title={roomTitle(current)}
+            <Conversation key={thread.id + (threadAnchor?.id ?? '')} room={current.id} parent={thread} anchor={threadAnchor} active={foreground} title={roomTitle(current)}
               userId={userId} profiles={profiles} roomProfiles={roomProfiles} settings={config} archived={!!current.archived_at} moderator={role === 'admin' && current.kind === 'space'}
-              onProfile={showProfile} onViewer={setViewer} report={report} online={online} typingNames={statusList(thread.id)} typing={() => type(thread.id)} />
+              onProfile={showProfile} onJump={openResult} onViewer={setViewer} report={report} online={online} typingNames={statusList(thread.id)} typing={() => type(thread.id)} />
           </section>}
         </div>
       </>}
     </main>
-    {(dialog === 'new-space' || (dialog === 'space-settings' && current && canManageCurrent)) && <Modal
-      title={dialog === 'new-space' ? 'Create a space' : 'Manage space'} close={() => setDialog('')}>
-      <div className="space-editor"><SpaceEditor key={dialog === 'new-space' ? 'new' : current?.id} userId={userId}
-        room={dialog === 'space-settings' ? current : undefined} space={dialog === 'space-settings' && current ? spaces[current.id] : undefined}
-        members={members} refresh={refresh} canExport={dialog === 'space-settings' && role === 'admin'}
+    {(dialog === 'new-space' || (current?.kind === 'space' && (dialog === 'space-details' || (dialog === 'space-settings' && canManageCurrent)))) && <Modal
+      title={dialog === 'new-space' ? 'Create a space' : dialog === 'space-details' ? 'Edit space details' : 'Manage space'} close={() => setDialog('')}>
+      <div className="space-editor"><SpaceEditor key={dialog + (current?.id ?? '')} userId={userId}
+        room={dialog === 'new-space' ? undefined : current} space={dialog !== 'new-space' && current ? spaces[current.id] : undefined}
+        members={members} profiles={profiles} administrator={role === 'admin'} detailsOnly={dialog === 'space-details'} refresh={refresh} canExport={dialog === 'space-settings' && role === 'admin'}
         onCreated={id => { setSections(value => ({ ...value, space: true })); choose(id) }} onDeleted={() => setDialog('')} /></div>
     </Modal>}
     {dialog === 'add-people' && current && canManageCurrent && <Modal title="Add people" close={() => setDialog('')}>
       <div className="space-editor"><SpaceInvitations key={current.id} room={current.id} archived={!!current.archived_at} /></div>
     </Modal>}
-    {dialog === 'new' && <NewChat people={Object.values(profiles).filter(profile => profile.id !== userId)} close={() => setDialog('')} start={startChat} />}
+    {dialog === 'leave-space' && current?.kind === 'space' && <Modal title="Leave space" close={() => { if (!leavePending) setDialog('') }}>
+      <div className="stack-form">
+        {current.created_by === userId ? <>
+          <p>Transfer ownership before leaving {roomTitle(current)}. You can also delete it from space settings.</p>
+          <button className="primary" type="button" onClick={() => setDialog('space-settings')}>Manage space</button>
+        </> : <>
+          <p>Leave {roomTitle(current)}? You’ll lose access to its messages and files. Messages you posted will remain in the space.</p>
+          {leaveError && <p className="form-error" role="alert">{leaveError}</p>}
+          <div className="admin-actions">
+            <button className="danger" type="button" disabled={leavePending} onClick={async () => {
+              setLeavePending(true)
+              try { await rpc('leave_space', { room: current.id }); await refresh() }
+              catch (error) { setLeaveError(errorText(error)) }
+              finally { setLeavePending(false) }
+            }}>{leavePending ? 'Leaving…' : 'Confirm leave'}</button>
+            <button className="secondary" type="button" disabled={leavePending} onClick={() => setDialog('')}>Cancel</button>
+          </div>
+        </>}
+      </div>
+    </Modal>}
+    {dialog === 'new' && <NewChat newSpace={() => setDialog('new-space')} people={Object.values(profiles).filter(profile => profile.id !== userId)} close={() => setDialog('')} start={startChat} />}
     {dialog === 'profile' && me && <AccountSettings profile={me} notifications={notifications} setNotifications={setNotifications} refresh={refresh} close={() => setDialog('')} />}
-    {dialog === 'admin' && role === 'admin' && <Admin userId={userId} rooms={rooms} spaces={spaces} members={members} close={() => setDialog('')} refresh={refresh} reloadSettings={reloadSettings} />}
+    {dialog === 'admin' && role === 'admin' && <Admin userId={userId} rooms={rooms} spaces={spaces} members={members} profiles={profiles} close={() => setDialog('')} refresh={refresh} reloadSettings={reloadSettings} />}
     {dialog === 'files' && current && <FilePanel key={current.id} room={current.id} close={() => setDialog('')} open={setViewer} report={report} />}
     {dialog === 'members' && current && <Modal title={roomTitle(current) + ' members'} close={() => setDialog('')}>
       {spaces[current.id]?.description && <p className="modal-description">{spaces[current.id].description}</p>}
       {canManageCurrent && <button className="secondary" type="button" onClick={() => setDialog('add-people')}><MailPlus size={16} /> Add people</button>}
-      <div className="person-list">{roomProfiles.map(profile => <button type="button" key={profile.id} onClick={() => showProfile(profile)}><Avatar profile={profile} size={38} online={online(profile.id)} /><span><b>{profile.display_name}</b><small>{profile.status || availabilityLabels[online(profile.id) ? profile.availability : 'offline']}</small></span>{profile.id === userId && <small>You</small>}</button>)}</div>
+      {current.kind === 'space' ? <SpaceMembers room={current} userId={userId} members={members} profiles={profiles}
+        canManage={!!canManageCurrent} canControl={!!canControlCurrent} refresh={refresh} /> : <div className="person-list">{roomProfiles.map(profile => <button type="button" key={profile.id} onClick={() => showProfile(profile)}><Avatar profile={profile} size={38} online={online(profile.id)} /><span><b>{profile.display_name}</b><small>{profile.status || availabilityLabels[online(profile.id) ? profile.availability : 'offline']}</small></span>{profile.id === userId && <small>You</small>}</button>)}</div>}
     </Modal>}
     {dialog === 'help' && <Modal title="Jewgle Chat help" close={() => setDialog('')}><div className="modal-description"><p><b>Send a message</b><br />Press Enter to send or Shift+Enter for a new line.</p><p><b>Share images</b><br />Drop files onto the composer or paste a screenshot. Choose Pixel art to preserve hard edges.</p><p><b>Search messages</b><br />Use Ctrl+K or ⌘K to jump to search.</p></div></Modal>}
     {inspected && <Modal title={inspected.display_name} close={() => setInspected(undefined)}><div className="profile-card">
@@ -395,20 +433,24 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme }: { u
   </div>
 }
 
+const iconSegmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : undefined
 function RoomIcon({ room, symbol, large }: { room: Room; symbol?: string; large?: boolean }) {
   const SymbolIcon = room.kind === 'space' ? (symbol && symbol !== '#' ? null : Hash) : room.kind === 'group' ? Users : MessageCircle
-  return <span className={'room-icon ' + (large ? 'large ' : '') + (symbol && symbol !== '#' ? 'space-alt ' : '') + room.kind}>
-    {SymbolIcon ? <SymbolIcon size={large ? 21 : 15} /> : symbol}
+  const parts = symbol && iconSegmenter ? Array.from(iconSegmenter.segment(symbol), item => item.segment) : []
+  const glyph = parts.length > 3 ? parts.slice(0, 2).join('') + '…' : symbol
+  return <span className={'room-icon ' + (large ? 'large ' : '') + (symbol && symbol !== '#' ? 'space-alt ' : '') + room.kind} aria-hidden="true">
+    {SymbolIcon ? <SymbolIcon size={large ? 21 : 15} /> : <span className={'room-glyph' + (parts.length > 1 ? ' compact' : '')}>{glyph}</span>}
   </span>
 }
 
-function NewChat({ people, close, start }: { people: Profile[]; close: () => void; start: (ids: string[], title: string) => Promise<void> }) {
+function NewChat({ people, close, start, newSpace }: { people: Profile[]; close: () => void; newSpace: () => void; start: (ids: string[], title: string) => Promise<void> }) {
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<string[]>([])
   const [title, setTitle] = useState('')
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
   return <Modal title="New chat" close={close}><form className="stack-form new-chat-form" onSubmit={event => { event.preventDefault(); setBusy(true); setFailure(''); void start(selected, title.trim()).catch(error => { setFailure(errorText(error)); setBusy(false) }) }}>
+    <button type="button" className="secondary" onClick={newSpace}><Hash size={16} /> New space</button>
     <label>Find members<input type="search" autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder="Search by name" /></label>
     <div className="person-list">{people.filter(profile => profile.display_name.toLowerCase().includes(query.toLowerCase())).sort((a, b) => a.display_name.localeCompare(b.display_name)).map(profile =>
       <label className="person-pick" key={profile.id}><Avatar profile={profile} size={34} /><span><b>{profile.display_name}</b><small>{profile.status}</small></span>

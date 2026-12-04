@@ -25,30 +25,51 @@ const pdf = (() => {
 })()
 const me = 'f44a83c8-9dbb-483d-8852-a1663669b92a'
 const member = 'e5a98ff0-4412-4967-b89d-8f1ab7013f72'
+const third = '025110cc-87d5-416d-8c34-1796b4e72f0f'
 const general = '41739cd3-fc88-4bd8-b486-9295b9f3a768'
 const projects = '8188a3e9-42a0-4a05-bca0-3e6db9c1636d'
 const welcome = 'f2d8de00-3927-4437-a7df-d0e5d41d8570'
 const invitationToken = 'a'.repeat(64)
 const now = () => new Date().toISOString()
-const entry = (id, body, sender = me, parent = null) => ({
-  id, conversation_id: general, parent_id: parent, sender_id: sender, body,
+const entry = (id, body, sender = me, parent = null, room = general) => ({
+  id, conversation_id: room, parent_id: parent, sender_id: sender, body,
   mention_ids: [], created_at: now(), edited_at: null, deleted_at: null,
 })
 const fixtureUser = { id: me, aud: 'authenticated', role: 'authenticated', app_metadata: { provider: 'google' }, user_metadata: {} }
 
-async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin', failFirstUpload = false, failFirstInvitation = false, invitationStatus = 'accepted' } = {}) {
+async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin', failFirstUpload = false, failFirstInvitation = false, invitationStatus = 'accepted', ownsSpace = true, spaceRole = 'member', failFirstSend = false, beforeSend } = {}) {
   const spaces = emptySpaces ? [] : [
-    { id: general, name: 'Photo club', icon: '#', description: '', join_by_default: false },
-    { id: projects, name: 'Planning', icon: '✦', description: '', join_by_default: false },
+    { id: general, name: 'Photo club', icon: '#aura', description: '', join_by_default: false },
+    { id: projects, name: 'Planning', icon: '👨‍👩‍👧‍👦', description: '', join_by_default: false },
   ]
+  const owners = new Map(spaces.map(space => [space.id, ownsSpace ? me : member]))
+  const chats = []
   const roomMembers = spaces.flatMap(space => [me, member].map(user_id => ({
-    conversation_id: space.id, user_id, removed_at: null, muted: false, pinned: false,
+    conversation_id: space.id, user_id, removed_at: null, muted: false, pinned: false, space_role: user_id === me ? spaceRole : 'member',
   })))
-  const people = [{ id: me, display_name: 'Sam Lee' }, { id: member, display_name: 'Maya Chen' }]
+  const people = [{ id: me, display_name: 'Sam Lee' }, { id: member, display_name: 'Maya Chen' }, { id: third, display_name: 'Ari Kim' }]
   const archived = new Set()
   const messages = [entry(welcome, 'Weekend photo walk?', member)]
   const files = []
   const requests = []
+  const listeners = new Map()
+  function publish(table, record, type = 'UPDATE') {
+    for (const { changes, send } of listeners.values()) {
+      const ids = changes.filter(item => item.table === table && (item.event === '*' || item.event === type)
+        && (!item.filter || item.filter === 'conversation_id=eq.' + record.conversation_id)).map(item => item.id)
+      if (ids.length) send('postgres_changes', { ids, data: { type, table, schema: 'public', record, old_record: {}, columns: [], commit_timestamp: now() } })
+    }
+  }
+  requests.renameSpace = name => {
+    spaces[0].name = name
+    publish('spaces', spaces[0])
+  }
+  requests.removeFromSpace = () => {
+    const membership = roomMembers.find(item => item.conversation_id === general && item.user_id === me)
+    membership.removed_at = now()
+    publish('conversation_members', membership)
+  }
+  let failSend = failFirstSend
   let failInvitation = failFirstInvitation
   const invitations = []
   let failUpload = failFirstUpload
@@ -68,8 +89,14 @@ async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin
       const array = Array.isArray(parsed)
       const message = array ? { join_ref: parsed[0], ref: parsed[1], topic: parsed[2], event: parsed[3], payload: parsed[4] } : parsed
       if (!['phx_join', 'heartbeat', 'phx_leave'].includes(message.event)) return
-      const changes = message.payload?.config?.postgres_changes?.map((change, index) => ({ ...change, id: index })) ?? []
+      const changes = message.payload?.config?.postgres_changes?.map((change, index) => ({ ...change, id: index + 1 })) ?? []
       const payload = { status: 'ok', response: { postgres_changes: changes } }
+      if (message.event === 'phx_join') listeners.set(message.topic, {
+        changes,
+        send: (event, payload) => ws.send(JSON.stringify(array ? [message.join_ref, null, message.topic, event, payload]
+          : { join_ref: message.join_ref, ref: null, topic: message.topic, event, payload })),
+      })
+      if (message.event === 'phx_leave') listeners.delete(message.topic)
       ws.send(JSON.stringify(array ? [message.join_ref, message.ref, message.topic, 'phx_reply', payload] : { join_ref: message.join_ref, ref: message.ref, topic: message.topic, event: 'phx_reply', payload }))
     })
   })
@@ -115,16 +142,46 @@ async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin
       if (path === 'membership') return reply(role)
       if (path === 'space_member_candidates') return reply(people)
       if (path === 'create_space') {
-        const id = '78afd879-8113-46f4-901b-f888b424f39e'
+        const id = crypto.randomUUID()
+        owners.set(id, me)
         spaces.push({ id, name: args.space_name, icon: args.space_icon, description: args.details, join_by_default: args.default_join })
-        for (const user_id of [me, ...args.initial_members]) roomMembers.push({ conversation_id: id, user_id, removed_at: null, muted: false, pinned: false })
+        for (const user_id of [me, ...args.initial_members]) roomMembers.push({ conversation_id: id, user_id, removed_at: null, muted: false, pinned: false, space_role: 'member' })
         return reply(id)
+      }
+      if (path === 'start_conversation') {
+        const id = crypto.randomUUID()
+        chats.push({ id, kind: args.recipient_ids.length === 1 ? 'direct' : 'group', title: args.group_title, created_by: me, archived_at: null, deleted_at: null })
+        for (const user_id of [me, ...args.recipient_ids]) roomMembers.push({ conversation_id: id, user_id, removed_at: null, muted: false, pinned: false })
+        return reply(id)
+      }
+      if (path === 'edit_space_details') {
+        const space = spaces.find(item => item.id === args.room)
+        Object.assign(space, { name: args.space_name, description: args.details })
+        publish('spaces', space)
+        return reply(null)
+      }
+      if (path === 'set_space_role') {
+        roomMembers.find(item => item.conversation_id === args.room && item.user_id === args.account).space_role = args.new_role
+        return reply(null)
+      }
+      if (path === 'transfer_space_ownership') {
+        const former = owners.get(args.room)
+        owners.set(args.room, args.account)
+        roomMembers.find(item => item.conversation_id === args.room && item.user_id === former).space_role = 'manager'
+        return reply(null)
+      }
+      if (path === 'leave_space') {
+        roomMembers.find(item => item.conversation_id === args.room && item.user_id === me).removed_at = now()
+        return reply(null)
       }
       if (path === 'manage_space') {
         const index = spaces.findIndex(item => item.id === args.room)
         if (args.operation === 'archive') archived.add(args.room)
         if (args.operation === 'restore') archived.delete(args.room)
-        if (args.operation === 'delete') spaces.splice(index, 1)
+        if (args.operation === 'delete') {
+          spaces.splice(index, 1)
+          for (const item of roomMembers.filter(item => item.conversation_id === args.room)) item.removed_at = now()
+        }
         if (args.operation === 'update') spaces[index].name = args.space_name
         return reply(args.room)
       }
@@ -133,12 +190,27 @@ async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin
         if (existing) existing.removed_at = args.add_member ? null : now()
         return reply(null)
       }
-      if (path === 'message_page') return reply(messages.filter(item => item.conversation_id === args.room && item.parent_id === args.parent).reverse())
-      if (path === 'send_message') {
-        const sent = entry(args.message, args.content, me, args.parent)
+      if (path === 'message_page') return reply(messages.filter(item => item.conversation_id === args.room && item.parent_id === args.parent && (!args.before_time || item.created_at < args.before_time)).reverse())
+      if (path === 'send_message' || path === 'send_message_with_quote') {
+        if (beforeSend) await beforeSend(args)
+        if (failSend) {
+          failSend = false
+          return route.fulfill({ status: 400, headers: cors, json: { message: 'Send rejected by test server.' } })
+        }
+        const sent = { ...entry(args.message, args.content, me, args.parent, args.room), quoted_message_id: args.quote ?? null }
         messages.push(sent)
         for (const file of files) if (args.attachment_ids.includes(file.id)) file.message_id = sent.id
         return reply(sent)
+      }
+      if (path === 'find_message') return reply(messages.filter(item => item.id === args.message && item.conversation_id === args.room))
+      if (path === 'message_quote_previews') return reply(messages.filter(item => args.quoted_ids.includes(item.id) && item.conversation_id === args.room && !item.deleted_at).map(item => ({
+        id: item.id, sender_id: item.sender_id, excerpt: item.body.slice(0, 240), has_attachment: files.some(file => file.message_id === item.id),
+      })))
+      if (path === 'remove_message') {
+        const removed = messages.find(item => item.id === args.message)
+        Object.assign(removed, { deleted_at: now(), body: '' })
+        publish('messages', removed)
+        return reply(null)
       }
       if (path === 'search_messages') return reply(messages.filter(item => item.body.toLowerCase().includes(args.query.toLowerCase())))
       if (path === 'thread_counts') return reply([{ parent_id: welcome, replies: messages.filter(item => item.parent_id === welcome).length }])
@@ -154,7 +226,7 @@ async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin
       if (path === 'room_summary') return reply([{ conversation_id: general, unread: 0, read_at: now(), last_message: now() }])
       return reply(null)
     }
-    if (path === 'conversations') return reply(spaces.map(space => ({ id: space.id, kind: 'space', title: space.name, created_by: me, deleted_at: null, archived_at: archived.has(space.id) ? now() : null })))
+    if (path === 'conversations') return reply([...spaces.map(space => ({ id: space.id, kind: 'space', title: space.name, created_by: owners.get(space.id), deleted_at: null, archived_at: archived.has(space.id) ? now() : null })), ...chats])
     if (path === 'spaces') return reply(spaces)
     if (path === 'profiles') return reply(people.map(person => ({ ...person, status: '', availability: 'online', avatar_url: null, avatar_path: null })))
     if (path === 'conversation_members') return reply(roomMembers.filter(item => !item.removed_at))
@@ -381,8 +453,13 @@ test('a regular member creates and manages the first space from an empty workspa
   await manage.getByRole('button', { name: 'Restore' }).click()
   await expect(manage.getByText('Space restored.')).toBeVisible()
   await manage.getByRole('button', { name: 'Delete space' }).click()
-  await expect(manage.getByText(/Messages and files will remain stored/)).toBeVisible()
-  await manage.getByRole('button', { name: 'Confirm' }).click()
+  const deletion = page.getByRole('dialog', { name: 'Delete space?' })
+  await expect(deletion.getByText(/Messages and files will remain stored/)).toBeVisible()
+  await deletion.getByRole('button', { name: 'Cancel' }).click()
+  await expect(deletion).toHaveCount(0)
+  await expect(manage).toBeVisible()
+  await manage.getByRole('button', { name: 'Delete space' }).click()
+  await deletion.getByRole('button', { name: 'Confirm delete' }).click()
   await expect(page.getByText('No spaces yet')).toBeVisible()
   await expect(manage).toHaveCount(0)
 })
@@ -400,4 +477,253 @@ test('a failed attachment can be retried and sent once', async ({ page }) => {
   await page.getByRole('button', { name: 'Send message' }).click()
   await expect(page.getByRole('button', { name: 'Preview retry.png' })).toBeVisible()
   expect(requests.filter(call => call.name === 'send_message')).toHaveLength(1)
+})
+
+test('owner can manage roles and transfer before leaving, while a manager cannot delete', async ({ page }) => {
+  const requests = await setup(page, true, { role: 'member' })
+  await page.goto(appOrigin)
+  const settings = page.getByRole('button', { name: 'Conversation settings' })
+  await settings.click()
+  await page.getByRole('button', { name: 'Leave space', exact: true }).click()
+  await expect(page.getByText(/Transfer ownership before leaving/)).toBeVisible()
+  await page.getByRole('dialog', { name: 'Leave space' }).getByRole('button', { name: 'Manage space' }).click()
+  const manage = page.getByRole('dialog', { name: 'Manage space' })
+  const maya = manage.getByRole('listitem').filter({ hasText: 'Maya Chen' })
+  await expect(maya.locator('.avatar')).toBeVisible()
+  await expect(maya.getByText('Member', { exact: true })).toBeVisible()
+  await maya.getByLabel('Manage Maya Chen').selectOption('manager')
+  await expect(maya.getByText('Manager', { exact: true })).toBeVisible()
+  await maya.getByLabel('Manage Maya Chen').selectOption('owner')
+  await manage.getByRole('button', { name: 'Confirm', exact: true }).click()
+  await expect(maya.getByText('Owner', { exact: true })).toBeVisible()
+  await expect(manage.getByText('Manager', { exact: true })).toBeVisible()
+  await expect(manage.getByRole('button', { name: 'Delete space' })).toHaveCount(0)
+  await expect(manage.getByRole('button', { name: 'Add people' })).toBeVisible()
+  await manage.getByRole('button', { name: 'Close', exact: true }).click()
+  await settings.click()
+  await page.getByRole('button', { name: 'Leave space', exact: true }).click()
+  const leave = page.getByRole('dialog', { name: 'Leave space' })
+  await leave.getByRole('button', { name: 'Cancel' }).click()
+  await expect(page.getByRole('region', { name: 'Photo club' })).toBeVisible()
+  await settings.click()
+  await page.getByRole('button', { name: 'Leave space', exact: true }).click()
+  await leave.getByRole('button', { name: 'Confirm leave' }).click()
+  await expect(page.getByRole('button', { name: 'Photo club', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('region', { name: 'Planning' })).toBeVisible()
+  expect(requests.filter(call => call.name === 'leave_space')).toHaveLength(1)
+})
+
+test('regular member can edit details and receives realtime changes and access removal', async ({ page }) => {
+  const requests = await setup(page, true, { role: 'member', ownsSpace: false })
+  await page.goto(appOrigin)
+  await page.getByRole('button', { name: 'Conversation settings' }).click()
+  await expect(page.getByRole('button', { name: 'Manage space' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Conversation settings' }).click()
+  await page.getByRole('button', { name: 'Edit space details' }).click()
+  const edit = page.getByRole('dialog', { name: 'Edit space details' })
+  await expect(edit.getByLabel('Icon')).toHaveCount(0)
+  await edit.getByLabel('Name', { exact: true }).fill('Sunrise walks')
+  await edit.getByLabel('Description', { exact: true }).fill('Bring a camera')
+  await edit.getByRole('button', { name: 'Save details' }).click()
+  await expect(edit.getByText('Space details saved.')).toBeVisible()
+  await edit.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(page.getByRole('region', { name: 'Sunrise walks' })).toBeVisible()
+  requests.renameSpace('Sunset walks')
+  await expect(page.getByRole('region', { name: 'Sunset walks' })).toBeVisible()
+  requests.removeFromSpace()
+  await expect(page.getByRole('button', { name: 'Sunset walks' })).toHaveCount(0)
+  await expect(page.getByRole('region', { name: 'Planning' })).toBeVisible()
+})
+
+test('new chat creates real spaces and keeps direct and group chats under Direct messages', async ({ page }) => {
+  const requests = await setup(page, true, { role: 'member', emptySpaces: true })
+  await page.goto(appOrigin)
+  const nav = page.getByRole('navigation', { name: 'Workspace navigation' })
+  const start = page.locator('.sidebar-top').getByRole('button', { name: 'New chat', exact: true })
+  await start.click()
+  const chat = page.getByRole('dialog', { name: 'New chat' })
+  await chat.getByRole('button', { name: 'New space' }).click()
+  const create = page.getByRole('dialog', { name: 'Create a space' })
+  await create.getByLabel('Name', { exact: true }).fill('An actual space')
+  await create.getByRole('button', { name: 'Create space' }).click()
+  await expect(nav.getByRole('button', { name: 'An actual space' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Add people' })).toBeVisible()
+  await start.click()
+  await chat.getByLabel('Maya Chen').check()
+  await chat.getByRole('button', { name: 'Start conversation' }).click()
+  await expect(nav.getByRole('button', { name: 'Maya Chen' })).toBeVisible()
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true })
+  async function sendQuote(original, reply) {
+    await composer.fill(original)
+    await composer.press('Enter')
+    const article = page.getByRole('article').filter({ hasText: original })
+    await article.hover()
+    await article.getByRole('button', { name: 'Quote in reply' }).click()
+    await composer.fill(reply)
+    await composer.press('Enter')
+    await expect(page.getByRole('article').filter({ hasText: reply }).getByRole('button', { name: 'Jump to quoted message' })).toBeVisible()
+  }
+  await sendQuote('Private DM original', 'Private DM quote')
+  await start.click()
+  await chat.getByLabel('Maya Chen').check()
+  await chat.getByLabel('Ari Kim').check()
+  await chat.getByLabel('Group name').fill('Lunch group')
+  await chat.getByRole('button', { name: 'Start conversation' }).click()
+  await expect(nav.getByRole('button', { name: 'Lunch group' })).toBeVisible()
+  await sendQuote('Group DM original', 'Group DM quote')
+  await nav.getByRole('button', { name: 'Spaces', exact: true }).click()
+  await expect(nav.getByRole('button', { name: 'An actual space' })).toHaveCount(0)
+  await expect(nav.getByRole('button', { name: 'Maya Chen' })).toBeVisible()
+  await expect(nav.getByRole('button', { name: 'Lunch group' })).toBeVisible()
+  await nav.getByRole('button', { name: 'Direct messages', exact: true }).click()
+  await expect(nav.getByRole('button', { name: 'Lunch group' })).toHaveCount(0)
+  expect(requests.filter(item => item.name === 'create_space')).toHaveLength(1)
+  expect(requests.filter(item => item.name === 'start_conversation').map(item => item.args.recipient_ids.length)).toEqual([1, 2])
+})
+
+test('custom text and multi-codepoint emoji stay in square space icons in both themes and responsive navigation', async ({ page }) => {
+  await setup(page)
+  await page.goto(appOrigin)
+  const nav = page.getByRole('navigation', { name: 'Workspace navigation' })
+  const photo = nav.getByRole('button', { name: 'Photo club' }).locator('.room-icon')
+  const emoji = nav.getByRole('button', { name: 'Planning' }).locator('.room-icon')
+  async function fits(icon) {
+    await expect(icon).toBeVisible()
+    const dimensions = await icon.evaluate(el => {
+      const outer = el.getBoundingClientRect()
+      const inner = el.firstElementChild.getBoundingClientRect()
+      return { square: outer.width === outer.height, contained: inner.left >= outer.left && inner.right <= outer.right
+        && inner.top >= outer.top && inner.bottom <= outer.bottom, clipped: globalThis.getComputedStyle(el).overflow === 'hidden' }
+    })
+    expect(dimensions).toEqual({ square: true, contained: true, clipped: true })
+  }
+  await expect(photo.locator('.room-glyph')).toHaveText('#a…')
+  await expect(emoji.locator('.room-glyph')).toHaveText('👨‍👩‍👧‍👦')
+  await fits(photo)
+  await fits(emoji)
+  await fits(page.locator('.room-header .room-icon'))
+  await page.getByRole('button', { name: 'Use dark mode' }).click()
+  await page.getByRole('button', { name: 'Toggle navigation' }).click()
+  await fits(photo)
+  await fits(emoji)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await fits(photo)
+  await fits(emoji)
+  await nav.getByRole('button', { name: 'Planning' }).click()
+  await fits(page.locator('.room-header .room-icon'))
+  expect(await page.locator('body').evaluate(body => body.scrollWidth)).toBeLessThanOrEqual(390)
+})
+
+test('quoted replies render, persist, jump to originals and handle deleted sources', async ({ page }) => {
+  const requests = await setup(page)
+  await page.goto(appOrigin)
+  const source = page.getByRole('article').filter({ hasText: 'Weekend photo walk?' })
+  await source.hover()
+  await source.getByRole('button', { name: 'Message options' }).click()
+  await source.locator('.popover').getByRole('button', { name: 'Quote in reply' }).click()
+  const draft = page.locator('.composer-quote')
+  await expect(draft.getByText('Maya Chen')).toBeVisible()
+  await expect(draft.getByText('Weekend photo walk?')).toBeVisible()
+  await draft.getByRole('button', { name: 'Cancel quote' }).click()
+  await expect(draft).toHaveCount(0)
+  await source.hover()
+  await source.getByRole('button', { name: 'Quote in reply' }).click()
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true })
+  await composer.fill('Quoted answer')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  const response = page.getByRole('article').filter({ hasText: 'Quoted answer' })
+  await expect(response.getByRole('button', { name: 'Jump to quoted message' })).toBeVisible()
+  await expect(composer).toBeFocused()
+  expect(requests.find(item => item.name === 'send_message_with_quote').args).toMatchObject({ parent: null, quote: welcome })
+  await page.reload()
+  await response.getByRole('button', { name: 'Jump to quoted message' }).click()
+  await expect(page.locator('#message-' + welcome)).toHaveClass(/highlight/)
+  await page.locator('#message-' + welcome).hover()
+  await page.locator('#message-' + welcome).getByRole('button', { name: 'Message options' }).click()
+  await page.getByRole('button', { name: 'Remove message', exact: true }).click()
+  await page.locator('#message-' + welcome).getByRole('button', { name: 'Remove', exact: true }).click()
+  await expect(response.getByText('Quoted message unavailable')).toBeVisible()
+  await expect(response.getByText('Weekend photo walk?')).toHaveCount(0)
+})
+
+test('thread quote keeps parent and quote distinct and can reference a file-only message', async ({ page }) => {
+  const requests = await setup(page)
+  await page.goto(appOrigin)
+  await page.locator('.composer input[type=file]').first().setInputFiles({ name: 'trip.png', mimeType: 'image/png', buffer: image })
+  await page.getByRole('button', { name: 'Send message' }).click()
+  const original = page.getByRole('article').filter({ has: page.getByRole('button', { name: 'Preview trip.png' }) })
+  await original.hover()
+  await original.getByRole('button', { name: 'Reply in thread' }).click()
+  const thread = page.getByRole('region', { name: 'Thread', exact: true })
+  await thread.locator('.thread-original').hover()
+  await thread.getByRole('button', { name: 'Quote in reply' }).click()
+  await expect(thread.locator('.composer-quote').getByText('Attachment', { exact: true })).toBeVisible()
+  const composer = thread.getByRole('textbox', { name: 'Message', exact: true })
+  await composer.fill('About this photo')
+  await composer.press('Enter')
+  await expect(composer).toBeFocused()
+  await expect(thread.getByRole('button', { name: 'Jump to quoted message' }).getByText('Attachment', { exact: true })).toBeVisible()
+  const { args } = requests.find(item => item.name === 'send_message_with_quote')
+  expect(args.parent).toBe(args.quote)
+  await thread.getByRole('button', { name: 'Jump to quoted message' }).click()
+  await expect(thread.locator('.thread-original .highlight')).toBeVisible()
+})
+
+test('composer keeps drafts on failure and restores focus after keyboard and button sends', async ({ page }) => {
+  const requests = await setup(page, true, { failFirstSend: true })
+  await page.goto(appOrigin)
+  const source = page.locator('#message-' + welcome)
+  await source.hover()
+  await source.getByRole('button', { name: 'Quote in reply' }).click()
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true })
+  await composer.fill('First line')
+  await composer.press('Shift+Enter')
+  await page.keyboard.type('Second line')
+  await expect(composer).toHaveValue('First line\nSecond line')
+  await composer.press('Enter')
+  await expect(page.getByText('Send rejected by test server.')).toBeVisible()
+  await expect(page.locator('.composer-quote')).toBeVisible()
+  await expect(composer).toHaveValue('First line\nSecond line')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect(composer).toHaveValue('')
+  await expect(composer).toBeFocused()
+  await expect(page.locator('.composer-quote')).toHaveCount(0)
+  await page.keyboard.type('Next message')
+  await composer.press('Enter')
+  await expect(page.getByRole('article').getByText('Next message', { exact: true })).toBeVisible()
+  await expect(composer).toHaveValue('')
+  await expect(composer).toBeFocused()
+  const sends = requests.filter(call => call.name === 'send_message_with_quote')
+  expect(sends[0].args.message).toBe(sends[1].args.message)
+  expect(sends[1].args.quote).toBe(welcome)
+  expect(sends[1].args.content).toBe('First line\nSecond line')
+})
+
+test('a successful send leaves focus in a dialog opened while sending', async ({ page }) => {
+  let release
+  const waiting = new Promise(resolve => { release = resolve })
+  await setup(page, true, { beforeSend: () => waiting })
+  await page.goto(appOrigin)
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true })
+  await composer.fill('Sent in background')
+  await composer.press('Enter')
+  await expect(composer).toHaveAttribute('readonly', '')
+  await page.getByRole('button', { name: 'Account settings' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Account settings' })
+  const name = dialog.getByLabel('Display name')
+  await name.focus()
+  release()
+  await expect(composer).toHaveValue('')
+  await expect(name).toBeFocused()
+})
+
+test('tapping Send for an attachment on mobile does not open the keyboard', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await setup(page)
+  await page.goto(appOrigin)
+  await page.getByRole('button', { name: 'Photo club', exact: true }).click()
+  await page.locator('.composer input[type=file]').first().setInputFiles({ name: 'mobile.png', mimeType: 'image/png', buffer: image })
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect(page.getByRole('button', { name: 'Preview mobile.png' })).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'Message', exact: true })).not.toBeFocused()
 })

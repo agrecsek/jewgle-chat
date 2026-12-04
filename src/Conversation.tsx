@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowDown, Copy, Ellipsis, MessageCircle, Pencil, Pin, SmilePlus, Star, Trash2 } from 'lucide-react'
+import { ArrowDown, Copy, Ellipsis, MessageCircle, Pencil, Pin, Quote as QuoteIcon, SmilePlus, Star, Trash2 } from 'lucide-react'
 import { rpc } from './api'
 import { useTimeline } from './chatData'
-import { Composer } from './Composer'
+import { Composer, QuoteSummary } from './Composer'
 import type { SendDraft } from './Composer'
 import { AttachmentTile, webLinks } from './Media'
 import type { ViewerRequest } from './Media'
-import type { AppSettings, Message, Profile } from './types'
+import type { AppSettings, Message, Profile, Quote } from './types'
 import { clock, dayLabel, emoji } from './types'
 import { Avatar, Empty, IconButton } from './ui'
 
@@ -14,7 +14,7 @@ type Props = {
   room: string; parent?: Message; active: boolean; title: string; userId: string; profiles: Record<string, Profile>;
   roomProfiles: Profile[]; settings?: AppSettings; archived?: boolean; moderator?: boolean; readAt?: string | null; anchor?: Message;
   onRead?: (message: Message) => void; onThread?: (message: Message) => void; onProfile: (profile: Profile) => void;
-  onViewer: (request: ViewerRequest) => void; report: (error: unknown) => void; online: (id: string) => boolean
+  onJump: (message: Message) => Promise<void>; onViewer: (request: ViewerRequest) => void; report: (error: unknown) => void; online: (id: string) => boolean
   typingNames: string[]; typing: () => void
 }
 export function MessageBody({ body }: { body: string }) {
@@ -30,13 +30,17 @@ export function MessageBody({ body }: { body: string }) {
   </div>
 }
 
-export function Conversation({ room, parent, active, title, userId, profiles, roomProfiles, settings, archived, moderator, readAt, anchor, onRead, onThread, onProfile, onViewer, report, online, typingNames, typing }: Props) {
-  const timeline = useTimeline(room, parent?.id ?? null, report, anchor)
+export function Conversation({ room, parent, active, title, userId, profiles, roomProfiles, settings, archived, moderator, readAt, anchor, onRead, onThread, onProfile, onJump, onViewer, report, online, typingNames, typing }: Props) {
+  const timeline = useTimeline(room, parent?.id ?? null, report, anchor, parent?.quoted_message_id)
   const list = useRef<HTMLDivElement>(null)
   const bottom = useRef<HTMLDivElement>(null)
   const nearBottom = useRef(true)
   const firstScroll = useRef(false)
   const keepPosition = useRef<{ height: number; top: number } | null>(null)
+  const [draftQuote, setDraftQuote] = useState<Quote>()
+  const [highlight, setHighlight] = useState('')
+  const highlightTimer = useRef(0)
+  useEffect(() => () => window.clearTimeout(highlightTimer.current), [])
   const [jump, setJump] = useState(false)
   const [menu, setMenu] = useState<{ id: string; mode: 'options' | 'reactions' }>()
   const [edit, setEdit] = useState<{ id: string; body: string }>()
@@ -44,6 +48,7 @@ export function Conversation({ room, parent, active, title, userId, profiles, ro
   const [pastRead] = useState(readAt)
   const [pendingFiles, setPendingFiles] = useState<Record<string, SendDraft['files']>>({})
   const last = timeline.messages.at(-1)
+  const canQuote = !archived && !parent?.deleted_at
   const unread = pastRead !== undefined && timeline.messages.find(item => !item.pending && !item.deleted_at && item.sender_id !== userId && (!pastRead || item.created_at > pastRead))
   const jumpBottom = (smooth = true) => { list.current?.scrollTo({ top: list.current.scrollHeight, behavior: smooth ? 'smooth' : 'instant' }); setJump(false); nearBottom.current = true }
   useLayoutEffect(() => {
@@ -74,14 +79,15 @@ export function Conversation({ room, parent, active, title, userId, profiles, ro
   async function send(draft: SendDraft) {
     const optimistic: Message = {
       id: draft.id, body: draft.body, conversation_id: room, parent_id: parent?.id ?? null,
-      sender_id: userId, mention_ids: draft.mentions, created_at: new Date().toISOString(), edited_at: null, deleted_at: null, pending: true,
+      sender_id: userId, quoted_message_id: draft.quote?.id ?? null, mention_ids: draft.mentions, created_at: new Date().toISOString(), edited_at: null, deleted_at: null, pending: true,
     }
     setPendingFiles(current => ({ ...current, [draft.id]: draft.files }))
     timeline.put(optimistic)
     jumpBottom(false)
     try {
-      const sent = await rpc<Message>('send_message', {
+      const sent = await rpc<Message>(draft.quote ? 'send_message_with_quote' : 'send_message', {
         message: draft.id, room, content: draft.body, parent: parent?.id ?? null, attachment_ids: draft.files.map(item => item.id), mentions: draft.mentions,
+        ...(draft.quote ? { quote: draft.quote.id } : {}),
       })
       timeline.put(sent)
       if (!parent) onRead?.(sent)
@@ -107,6 +113,20 @@ export function Conversation({ room, parent, active, title, userId, profiles, ro
     }).catch(report)
     setMenu(undefined)
   }
+  async function jumpToQuote(id: string) {
+    const [original] = await rpc<Message[]>('find_message', { room, message: id })
+    if (!original || original.deleted_at) throw new Error('The quoted message is unavailable.')
+    const target = list.current?.querySelector('#message-' + id + ', #thread-origin-' + id)
+    if (!target) { await onJump(original); return }
+    target.scrollIntoView({ block: 'center', behavior: 'instant' })
+    setHighlight(id)
+    window.clearTimeout(highlightTimer.current)
+    highlightTimer.current = window.setTimeout(() => setHighlight(''), 2200)
+  }
+  function chooseQuote(message: Message, hasAttachment: boolean) {
+    setMenu(undefined)
+    setDraftQuote({ id: message.id, sender_id: message.sender_id, excerpt: [...message.body].slice(0, 240).join(''), has_attachment: hasAttachment })
+  }
   const renderMessage = (message: Message, prior?: Message, original = false) => {
     const author = profiles[message.sender_id]
     const self = message.sender_id === userId
@@ -115,18 +135,25 @@ export function Conversation({ room, parent, active, title, userId, profiles, ro
     const dayChange = !prior || new Date(prior.created_at).toDateString() !== new Date(message.created_at).toDateString()
     const grouped = !dayChange && prior?.sender_id === message.sender_id && !prior.deleted_at && !deleted &&
       new Date(message.created_at).getTime() - new Date(prior.created_at).getTime() < 4 * 60000 && (!unread || unread.id !== message.id)
+    const quotedId = message.quoted_message_id
+    const quoted = quotedId ? timeline.quotes[quotedId] ?? (message.pending && draftQuote?.id === quotedId ? draftQuote : undefined) : undefined
     const reactions = timeline.reactions.filter(reaction => reaction.message_id === message.id)
     const replies = timeline.replies[message.id] || 0
     const allowed = !deleted && !message.pending && !message.failed && !original
     return <div key={message.id}>
       {!original && !parent && dayChange && <div className="date-divider"><span>{dayLabel(message.created_at)}</span></div>}
       {!original && unread && unread.id === message.id && <div className="unread-divider"><span>New messages</span></div>}
-      <article className={'message-row ' + (self ? 'own ' : '') + (grouped ? 'grouped ' : '') + (message.id === anchor?.id ? 'highlight ' : '') + (original ? 'original-message' : '')}
+      <article className={'message-row ' + (self ? 'own ' : '') + (grouped ? 'grouped ' : '') + (message.id === (highlight || anchor?.id) ? 'highlight ' : '') + (original ? 'original-message' : '')}
         id={original ? 'thread-origin-' + message.id : 'message-' + message.id}>
         <div className="message-avatar">{!grouped && <Avatar profile={author} size={34} onClick={author ? () => onProfile(author) : undefined} />}</div>
         <div className="message-main">
           {!grouped && <div className="message-byline"><b>{self ? 'You' : author?.display_name ?? 'Member'}</b><time dateTime={message.created_at}>{clock(message.created_at)}</time>
             {timeline.pins.has(message.id) && <Pin size={12} aria-label="Pinned" />}{timeline.stars.has(message.id) && <Star size={12} aria-label="Starred" />}</div>}
+          {!deleted && quotedId && (quoted
+            ? <button type="button" className="quoted-message" aria-label="Jump to quoted message" onClick={() => void jumpToQuote(quotedId).catch(report)}>
+              <QuoteSummary quote={quoted} author={profiles[quoted.sender_id]?.display_name} />
+            </button>
+            : <span className="quoted-message unavailable"><QuoteIcon size={16} /> Quoted message unavailable</span>)}
           {edit?.id === message.id ? <form className="edit-message" onSubmit={event => { event.preventDefault(); const content = edit.body; setEdit(undefined); perform('edit_message', { message: message.id, content, mentions: message.mention_ids.filter(id => profiles[id] && content.includes('@' + profiles[id].display_name)) }) }}>
             <textarea aria-label="Edit message" maxLength={8000} value={edit.body} onChange={event => setEdit({ ...edit, body: event.target.value })} />
             <button className="primary">Save</button><button className="secondary" type="button" onClick={() => setEdit(undefined)}>Cancel</button>
@@ -151,18 +178,22 @@ export function Conversation({ room, parent, active, title, userId, profiles, ro
           {confirmDelete === message.id && <div className="confirmation"><span>Remove this message?</span><button className="danger" type="button" onClick={() => { perform('remove_message', { message: message.id }); setConfirmDelete('') }}>Remove</button>
             <button className="secondary" type="button" onClick={() => setConfirmDelete('')}>Cancel</button></div>}
         </div>
-        {allowed && <div className={'message-actions ' + (menu?.id === message.id ? 'open' : '')}>
+        {(allowed || (original && !deleted && canQuote)) && <div className={'message-actions ' + (menu?.id === message.id ? 'open' : '')}>
+          {canQuote && <IconButton label="Quote in reply" onClick={() => chooseQuote(message, contentFiles.length > 0)}><QuoteIcon size={16} /></IconButton>}
+          {!original && <>
           {!archived && <IconButton label="Add reaction" onClick={() => setMenu(menu?.id === message.id && menu.mode === 'reactions' ? undefined : { id: message.id, mode: 'reactions' })}><SmilePlus size={16} /></IconButton>}
           {!parent && <IconButton label="Reply in thread" onClick={() => { setMenu(undefined); onThread?.(message) }}><MessageCircle size={16} /></IconButton>}
           <IconButton label="Message options" aria-expanded={menu?.id === message.id && menu.mode === 'options'} onClick={() => setMenu(menu?.id === message.id && menu.mode === 'options' ? undefined : { id: message.id, mode: 'options' })}><Ellipsis size={18} /></IconButton>
           {menu?.id === message.id && menu.mode === 'reactions' && <div className="emoji-menu message-menu" onKeyDown={event => { if (event.key === 'Escape') setMenu(undefined) }}>{emoji.map(symbol => <button type="button" key={symbol} onClick={() => perform('set_reaction', { message: message.id, symbol, enabled: !reactions.some(reaction => reaction.user_id === userId && reaction.emoji === symbol) })}>{symbol}</button>)}</div>}
           {menu?.id === message.id && menu.mode === 'options' && <div className="popover message-menu" onKeyDown={event => { if (event.key === 'Escape') setMenu(undefined) }}>
+            {canQuote && <button type="button" onClick={() => chooseQuote(message, contentFiles.length > 0)}><QuoteIcon size={16} /> Quote in reply</button>}
             <button type="button" onClick={() => { void navigator.clipboard.writeText(message.body).catch(report); setMenu(undefined) }}><Copy size={16} /> Copy message</button>
             <button type="button" onClick={() => perform('set_message_star', { message: message.id, enabled: !timeline.stars.has(message.id) })}><Star size={16} />{timeline.stars.has(message.id) ? 'Unstar' : 'Star message'}</button>
             {!archived && <button type="button" onClick={() => perform('set_message_pin', { message: message.id, enabled: !timeline.pins.has(message.id) })}><Pin size={16} />{timeline.pins.has(message.id) ? 'Unpin' : 'Pin message'}</button>}
             {self && !archived && <button type="button" onClick={() => { setEdit({ id: message.id, body: message.body }); setMenu(undefined) }}><Pencil size={16} /> Edit message</button>}
             {(self || moderator) && <button type="button" className="danger-text" onClick={() => { setConfirmDelete(message.id); setMenu(undefined) }}><Trash2 size={16} /> Remove message</button>}
           </div>}
+          </>}
         </div>}
       </article>
     </div>
@@ -190,7 +221,9 @@ export function Conversation({ room, parent, active, title, userId, profiles, ro
     <div className="composer-area">
       <div className="typing-status" aria-live="polite">{typingNames.length === 1 ? typingNames[0] + ' is typing…' : typingNames.length > 1 ? typingNames.join(', ') + ' are typing…' : ''}</div>
       {archived ? <p className="archived-notice">This conversation is archived.</p> : parent?.deleted_at ? <p className="archived-notice">This thread is closed.</p> :
-        <Composer room={room} profiles={roomProfiles} settings={settings} placeholder={parent ? 'Reply in thread' : 'Message ' + title} send={send} typing={typing} />}
+        <Composer room={room} profiles={roomProfiles} settings={settings} placeholder={parent ? 'Reply in thread' : 'Message ' + title}
+          quote={draftQuote} quoteAuthor={draftQuote && profiles[draftQuote.sender_id]?.display_name}
+          cancelQuote={id => setDraftQuote(current => current?.id === id ? undefined : current)} send={send} typing={typing} />}
     </div>
   </div>
 }

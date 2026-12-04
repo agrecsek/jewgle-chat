@@ -29,7 +29,7 @@ async function setupDatabase(t, upgrade = true) {
     create publication supabase_realtime;
   `)
   for (const file of (await readdir(migrations)).sort()) {
-    if (!file.endsWith('_space_email_invitations.sql') && (upgrade || !file.endsWith('_member_spaces.sql'))) await db.exec(await readFile(new URL(file, migrations), 'utf8'))
+    if (!file.endsWith('_space_roles_quoted_replies.sql') && !file.endsWith('_space_email_invitations.sql') && (upgrade || !file.endsWith('_member_spaces.sql'))) await db.exec(await readFile(new URL(file, migrations), 'utf8'))
   }
   return db
 }
@@ -443,4 +443,149 @@ test('email invitations bind verified accounts to one space and track delivery a
     const item = await accept('banned','f'.repeat(64))
     assert.equal(item.status,i===8?'rate_limit':'unavailable')
   }
+})
+
+test('space roles, leaving, realtime details and private quote references upgrade existing data securely', async t => {
+  const db = await setupDatabase(t)
+  const rows = async (sql, args = []) => (await db.query(sql, args)).rows
+  const value = async (sql, args = []) => Object.values((await rows(sql, args))[0])[0]
+  const as = async (name, sql, args = []) => {
+    await rows("select set_config('request.jwt.claim.sub',$1,false)", [accounts[name] ?? ''])
+    await db.exec('set role ' + (name ? 'authenticated' : 'anon'))
+    try { return await rows(sql, args) } finally { await db.exec('reset role') }
+  }
+  const call = async (name, sql, args = []) => Object.values((await as(name, sql, args))[0])[0]
+  for (const [name, id] of Object.entries(accounts)) {
+    const email = name + '@example.test'
+    await rows('insert into auth.users values($1,now(),$2)', [id, email])
+    await rows("insert into auth.identities values($1,'google',$2,$3)", [id, 'upgrade-' + name, JSON.stringify({ email, email_verified: true, name })])
+  }
+  await rows('select private.bootstrap_admin($1)', [accounts.admin])
+  for (const name of ['alice','bob','charlie','outsider']) await rows("select private.enroll($1,'member')", [accounts[name]])
+  const room = await call('alice', "select create_space('Weekend club','#aura','',true,$1)", [[accounts.bob, accounts.charlie, accounts.outsider]])
+  const direct = await call('alice', 'select start_conversation($1)', [[accounts.bob]])
+  const group = await call('alice', "select start_conversation($1,'Group DM')", [[accounts.bob, accounts.charlie]])
+  const historical = await call('charlie', "select (send_message(gen_random_uuid(),$1,'Historical post')).id", [room])
+  await db.exec(await readFile(new URL('202612040002_space_email_invitations.sql', migrations), 'utf8'))
+  const pending = await value('select prepare_space_email_invite($1,$2,$3)', [accounts.alice,room,'expired@example.test'])
+  const pendingTransfer = await value('select prepare_space_email_invite($1,$2,$3)', [accounts.alice,room,'unverified@example.test'])
+  await db.exec(await readFile(new URL('202612040003_space_roles_quoted_replies.sql', migrations), 'utf8'))
+
+  const kind = id => value('select kind from conversations where id=$1',[id])
+  assert.deepEqual(await Promise.all([room,direct,group].map(kind)), ['space','direct','group'])
+  assert.equal(await value('select created_by from conversations where id=$1',[room]), accounts.alice)
+  assert.deepEqual(await rows("select distinct space_role from conversation_members where conversation_id=$1", [room]), [{ space_role: 'member' }])
+  assert.equal(await value("select count(*)::int from pg_publication_tables where pubname='supabase_realtime' and tablename='spaces'"), 1)
+
+  const lifecycle = (name, operation, target = room) => call(name,"select manage_space($1,'Weekend club','#aura','',true,$2)",[target,operation])
+  const setRole = (name, target, role) => call(name,'select set_space_role($1,$2,$3)',[room, accounts[target], role])
+  const transfer = (name, target) => call(name,'select transfer_space_ownership($1,$2)',[room,accounts[target]])
+  const leave = name => call(name,'select leave_space($1)',[room])
+  const memberRole = name => value('select space_role from conversation_members where conversation_id=$1 and user_id=$2',[room,accounts[name]])
+  const edit = (name, title, description) => call(name,'select edit_space_details($1,$2,$3)',[room,title,description])
+  const prepare = (name, email) => value('select prepare_space_email_invite($1,$2,$3)',[accounts[name],room,email])
+
+  await assert.rejects(lifecycle('charlie','delete'), /Space manager required/)
+  await assert.rejects(setRole('charlie','bob','manager'), /Space manager required/)
+  await assert.rejects(prepare('charlie','new@example.test'), /Space manager required/)
+  await assert.rejects(as('charlie','update conversation_members set space_role=\'manager\''), /permission denied/)
+  await assert.rejects(leave('alice'), /Transfer ownership/)
+  await assert.rejects(edit('expired','Uninvited',''), /Space membership required/)
+  await assert.rejects(edit('charlie',' '.repeat(3),'Blank'), /check constraint/)
+  await assert.rejects(edit('charlie','x'.repeat(81),''), /check constraint/)
+  await edit('charlie',' \tWeekend   outings\u202e  ','\r\nFirst\r\nsecond\u2066\n')
+  assert.deepEqual(await as('bob','select name,description,icon,join_by_default from spaces where id=$1',[room]), [
+    { name: 'Weekend outings', description: 'First\nsecond', icon: '#aura', join_by_default: true },
+  ])
+  assert.equal(await memberRole('charlie'), 'member')
+
+  await setRole('alice','bob','manager')
+  assert.equal(await memberRole('bob'), 'manager')
+  await call('bob', "select manage_space($1,'Weekend outings','#aura','Updated by manager',false,'update')",[room])
+  assert.equal(await value('select join_by_default from spaces where id=$1',[room]),true)
+  const managerInvite = await prepare('bob','banned@example.test')
+  assert.equal(managerInvite.status,'ready')
+  await setRole('bob','outsider','manager')
+  assert.equal(await memberRole('outsider'),'manager')
+  await assert.rejects(call('bob','select change_space_member($1,$2,false)',[room,accounts.outsider]), /Demote this manager/)
+  await setRole('bob','outsider','member')
+  await call('bob','select change_space_member($1,$2,false)',[room,accounts.outsider])
+  assert.equal(await value('select removed_at is not null from conversation_members where conversation_id=$1 and user_id=$2',[room,accounts.outsider]),true)
+  await assert.rejects(setRole('bob','alice','member'), /Cannot change this space role/)
+  await assert.rejects(setRole('bob','charlie','owner'), /Choose Member or Manager/)
+  await assert.rejects(transfer('bob','charlie'), /Space owner required/)
+  await assert.rejects(transfer('alice','outsider'), /active space member/)
+  await assert.rejects(lifecycle('bob','delete'), /Space owner required/)
+  await assert.rejects(lifecycle('bob','archive'), /Space owner required/)
+  await assert.rejects(call('bob','select change_space_member($1,$2,false)',[room,accounts.alice]), /space owner/)
+  assert.equal(await call('bob','select membership()'),'member')
+
+  const sendQuote = (name, target, source, parent = null, id = crypto.randomUUID()) => call(name,
+    "select (send_message_with_quote($1,$2,'A quote',$3,'{}','{}',$4)).quoted_message_id", [id,target,parent,source])
+  const preview = (name, target, id) => as(name,'select * from message_quote_previews($1,$2)',[target,[id]])
+  const directMessage = await call('bob',"select (send_message(gen_random_uuid(),$1,'Private DM')).id",[direct])
+  const groupMessage = await call('bob',"select (send_message(gen_random_uuid(),$1,'Group message')).id",[group])
+  await assert.rejects(sendQuote('alice',room,directMessage), /Quoted message unavailable/)
+  await assert.rejects(sendQuote('charlie',direct,directMessage), /Conversation unavailable/)
+  assert.deepEqual(await preview('charlie',direct,directMessage),[])
+  assert.deepEqual(await preview('bob',room,directMessage),[])
+  assert.equal(await sendQuote('alice',direct,directMessage),directMessage)
+  assert.equal(await sendQuote('alice',group,groupMessage),groupMessage)
+  const quoteId = crypto.randomUUID()
+  assert.equal(await sendQuote('bob',room,historical,historical,quoteId),historical)
+  assert.equal(await sendQuote('bob',room,historical,historical,quoteId),historical)
+  const page = await as('charlie','select parent_id,quoted_message_id from message_page($1,$2)',[room,historical])
+  assert.deepEqual(page,[{ parent_id: historical, quoted_message_id: historical }])
+  const attachment = (await rows("select * from reserve_upload($1,$2,'quote.png',120)",[accounts.alice,room]))[0]
+  await rows("insert into storage.objects values('jewgle-media',$1,'{\"size\":120,\"mimetype\":\"image/png\"}')",[attachment.object_path])
+  assert.ok(await value('select confirm_media_upload($1,$2)',[accounts.alice,attachment.id]))
+  const attachmentMessage = await call('alice',"select (send_message(gen_random_uuid(),$1,'',null,$2)).id",[room,[attachment.id]])
+  assert.equal(await sendQuote('bob',room,attachmentMessage),attachmentMessage)
+  assert.deepEqual(await preview('charlie',room,attachmentMessage),[
+    { id: attachmentMessage, sender_id: accounts.alice, excerpt: '', has_attachment: true },
+  ])
+  assert.equal(await call('charlie','select count(*)::int from storage.objects where name=$1',[attachment.object_path]),1)
+
+  await leave('charlie')
+  assert.equal(await call('charlie','select membership()'),'member')
+  assert.deepEqual(await as('charlie','select id from spaces where id=$1',[room]),[])
+  assert.deepEqual(await as('charlie','select id from message_page($1)',[room]),[])
+  assert.deepEqual(await preview('charlie',room,attachmentMessage),[])
+  assert.equal(await call('charlie','select count(*)::int from storage.objects where name=$1',[attachment.object_path]),0)
+  await assert.rejects(edit('charlie','Blocked',''), /Space membership required/)
+  assert.equal(await call('bob','select body from messages where id=$1',[historical]), 'Historical post')
+  assert.equal((await call('expired','select accept_space_email_invite($1)',[pending.token])).status,'accepted')
+  assert.deepEqual(await as('charlie','select id from spaces where id=$1',[room]),[])
+  const rejoin = await prepare('bob','charlie@example.test')
+  assert.equal((await call('charlie','select accept_space_email_invite($1)',[rejoin.token])).status,'accepted')
+  assert.equal(await memberRole('charlie'),'member')
+
+  await transfer('alice','bob')
+  assert.equal(await value('select created_by from conversations where id=$1',[room]),accounts.bob)
+  assert.equal(await memberRole('alice'),'manager')
+  await leave('alice')
+  assert.equal(await memberRole('alice'),'member')
+  await assert.rejects(leave('bob'),/Transfer ownership/)
+  assert.equal((await call('unverified','select accept_space_email_invite($1)',[pendingTransfer.token])).status,'accepted')
+  assert.equal((await call('banned','select accept_space_email_invite($1)',[managerInvite.token])).status,'accepted')
+  await call('charlie','select remove_message($1)',[historical])
+  assert.deepEqual(await preview('bob',room,historical),[])
+  await assert.rejects(sendQuote('bob',room,historical), /Quoted message unavailable/)
+  await lifecycle('bob','archive')
+  await lifecycle('bob','restore')
+  await lifecycle('bob','delete')
+  assert.ok(await value('select deleted_at from conversations where id=$1',[room]))
+  assert.equal(await value('select count(*)::int from storage.objects where name=$1',[attachment.object_path]),1)
+  assert.equal(await value('select count(*)::int from messages where id=$1',[attachmentMessage]),1)
+  assert.deepEqual(await as('charlie','select id from conversations where id=$1',[room]),[])
+  assert.equal(await kind(group),'group')
+  assert.equal(await kind(direct),'direct')
+  const adminTarget = await call('alice',"select create_space('Admin managed','#','',false)")
+  await call('admin', "select admin_member($1,'remove')",[accounts.alice])
+  assert.deepEqual(await as('alice','select id from spaces where id=$1',[adminTarget]),[])
+  await call('admin', "select admin_member($1,'restore')",[accounts.alice])
+  assert.equal(await call('alice','select id from spaces where id=$1',[adminTarget]),adminTarget)
+  assert.deepEqual(await as('alice','select conversation_id from conversation_members where user_id=$1 and removed_at is null',[accounts.alice]),[{ conversation_id: adminTarget }])
+  await lifecycle('admin','delete',adminTarget)
+  assert.ok(await value('select deleted_at from conversations where id=$1',[adminTarget]))
 })
