@@ -27,7 +27,7 @@ create unique index one_open_email_invitation on private.space_email_invitations
 create index email_invites_space_history on private.space_email_invitations(space_id,requested_at desc,id);
 create table private.space_email_attempts (
   actor uuid not null references public.profiles(id),
-  email text not null,
+  recipient_key text not null,
   sent_at timestamptz not null default clock_timestamp()
 );
 create index email_attempts_recent on private.space_email_attempts(sent_at);
@@ -54,6 +54,7 @@ declare
   target public.conversations;
   invitation private.space_email_invitations;
   recipient text;
+  rate_recipient text;
   token text;
   revision uuid;
   stamp timestamptz;
@@ -97,13 +98,18 @@ begin
     return jsonb_build_object('status','cooldown');
   end if;
 
+  -- Gmail aliases share a mailbox. Normalize only for rate limiting.
+  rate_recipient := case when split_part(recipient,'@',2) in ('gmail.com','googlemail.com')
+    then replace(split_part(split_part(recipient,'@',1),'+',1),'.','')||'@gmail.com'
+    else recipient end;
+
   -- Serialize the aggregate checks across all spaces. Failed deliveries count.
   perform pg_advisory_xact_lock(841607);
   stamp := clock_timestamp();
   delete from private.space_email_attempts where sent_at<stamp-interval '1 day';
   if (select count(*) from private.space_email_attempts)>=80
     or (select count(*) from private.space_email_attempts where space_email_attempts.actor=prepare_space_email_invite.actor)>=20
-    or (select count(*) from private.space_email_attempts where email=recipient)>=5 then
+    or (select count(*) from private.space_email_attempts where recipient_key=rate_recipient)>=5 then
     return jsonb_build_object('status','rate_limit');
   end if;
 
@@ -118,7 +124,7 @@ begin
       generation=revision, expires_at=stamp+interval '7 days',requested_at=stamp, delivery='sending'
     where id=resend_id returning * into invitation;
   end if;
-  insert into private.space_email_attempts(actor,email,sent_at) values(actor,recipient,stamp);
+  insert into private.space_email_attempts(actor,recipient_key,sent_at) values(actor,rate_recipient,stamp);
   return jsonb_build_object('status','ready','id',invitation.id,'generation',revision,'token',token,
     'email',recipient,'space_name',target.title,'inviter',inviter);
 end $$;

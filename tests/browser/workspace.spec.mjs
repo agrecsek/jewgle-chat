@@ -338,7 +338,7 @@ test('public legal text and homepage links are present with JavaScript disabled'
     await setup(page, false)
     await page.goto(appOrigin + '/privacy')
     await expect(page.getByRole('heading', { level: 1, name: 'Privacy Policy' })).toBeVisible()
-    await expect(page.getByText(/does not request access to Gmail, Google Drive, or Google Contacts/)).toBeVisible()
+    await expect(page.getByText(/Member sign-in does not request access to Gmail, Google Drive, or Google Contacts/)).toBeVisible()
     expect(await page.locator('body').evaluate(body => body.scrollWidth)).toBeLessThanOrEqual(390)
     await page.goto(appOrigin + '/terms')
     await expect(page.getByRole('heading', { level: 1, name: 'Terms of Service' })).toBeVisible()

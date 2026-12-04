@@ -63,7 +63,7 @@ Owners can invite current active members separately.
 8. Allow creation of Auth user records for Google OAuth. An Auth user record without an active Jewgle Chat membership has no access to the workspace, member directory, search, or private Storage.
 9. In Supabase **Authentication → URL Configuration**, set **Site URL** to the final Pages origin. Add the exact redirect URL `https://YOUR_SITE.pages.dev/auth/callback`. During local development with the hosted project, also add `http://localhost:5173/auth/callback`. Use exact origins and paths for production. [Supabase Google sign-in configuration](https://supabase.com/docs/guides/auth/social-sign-in/auth-google) [Google Auth Platform](https://console.cloud.google.com/auth/overview)
 
-Google handles account recovery and email verification. Jewgle Chat sends space invitations through Resend, independently of Supabase Auth email quotas.
+Google handles account recovery and email verification. Jewgle Chat sends space invitations through a dedicated personal Gmail account or optional Resend, separately from Supabase Auth email quotas.
 
 ## 3. Deploy private media functions
 
@@ -147,30 +147,43 @@ The job clears abandoned upload reservations and bytes explicitly removed by an 
 
 ## 5. Enable space email invitations
 
-### Set up the sender
+### Set up a dedicated Gmail sender
 
-1. Create a Resend Free account. For delivery to other people, use a domain or subdomain you already control, such as `notify.example.org`. Resend's test sender only sends to the email address on your Resend account. The app can keep its existing `pages.dev` address. [Resend Free plan](https://resend.com/pricing) · [Test-sender restriction](https://resend.com/docs/knowledge-base/403-error-resend-dev-domain)
-2. In Resend, open **Domains → Add Domain**. Add the sender domain, copy the DNS records Resend provides to your DNS provider, then click **Verify DNS Records** in Resend. Keep any existing Cloudflare Pages records. Leave click and open tracking disabled so Resend delivers the original invitation link. [Resend domain setup](https://resend.com/docs/dashboard/domains/introduction)
-3. In Resend, open **API Keys → Create API Key**. Choose **Sending access**, restrict the key to your verified domain, and copy it for the next step. [Resend API keys](https://resend.com/docs/dashboard/api-keys/introduction)
+Use a free personal `@gmail.com` account created for Jewgle Chat invitations. The website stays at `jewgle-chat.pages.dev`. Google Cloud's Standard Tier is free and requires no billing account. Jewgle Chat limits invitation attempts to 80 per workspace, 20 per inviter, and 5 per recipient in a rolling 24-hour window. Gmail's own sending limits also apply. [Google Cloud usage tiers](https://developers.google.com/workspace/guides/quota-usage-tiers) · [Gmail sending limits](https://support.google.com/mail/answer/22839)
 
-### Configure and deploy the Edge Function
-
-4. In your **jewgle** Supabase project, open **Edge Functions → Secrets** and add these entries.
+1. Sign in as the dedicated sender, preferably in a separate browser profile. Open the **Personal mode onboarding** page and create a new project for invitation delivery. Use a name such as **Jewgle Chat Invitation Sender**. Keep your existing Google sign-in project for members. Personal mode allows only the account that created the sender project to authorize Gmail and avoids the seven-day expiration for OAuth apps in External Testing. [Personal mode onboarding](https://console.cloud.google.com/auth/overview/personal) · [Google's Personal mode guide](https://support.google.com/cloud/answer/15544987#personal-mode)
+2. In Personal mode onboarding, choose **Web application**. Under **Authorized redirect URIs**, add exactly `https://developers.google.com/oauthplayground`. Leave JavaScript origins empty. Complete setup and securely save the displayed **Client ID** and **Client secret**. Google may show the full secret only when you create it. With the new project selected, open the **Gmail API** page and click **Enable**. [Gmail API Library entry](https://console.cloud.google.com/apis/library/gmail.googleapis.com)
+3. Open **OAuth 2.0 Playground** in the sender's browser profile. Click the gear in the upper right, choose **Server-side**, set **Access type** to **Offline** and the prompt to **Consent**, then check **Use your own OAuth credentials**. Enter the sender project's Client ID and Client secret. Using Playground's default credentials would make its refresh token expire after 24 hours. [OAuth 2.0 Playground](https://developers.google.com/oauthplayground/) · [Google's Playground instructions](https://developers.google.com/explorer-help/code-samples)
+4. In Playground **Step 1**, paste exactly `https://www.googleapis.com/auth/gmail.send` into **Input your own scopes**, then click **Authorize APIs**. Select the dedicated sender and approve sending email. In **Step 2**, click **Exchange authorization code for tokens**. Copy the **Refresh token**. Jewgle Chat uses that value to obtain short-lived access tokens. Only the dedicated sender authorizes Gmail. Inviters and recipients continue to use ordinary Google sign-in. [Gmail API scopes](https://developers.google.com/workspace/gmail/api/auth/scopes)
+5. Open **jewgle → Edge Functions → Secrets** in Supabase and add these entries.
 
    | Name | Value |
    | --- | --- |
-   | `RESEND_API_KEY` | The sending key from Resend |
-   | `INVITE_FROM_EMAIL` | `Jewgle Chat <invites@notify.example.org>` using your verified domain |
+   | `INVITE_EMAIL_PROVIDER` | `gmail` |
    | `INVITE_APP_ORIGIN` | `https://jewgle-chat.pages.dev` with no trailing slash |
+   | `GMAIL_SENDER_EMAIL` | The dedicated `@gmail.com` address you used in steps 1 and 4, with no display name |
+   | `GMAIL_CLIENT_ID` | The sender project's Client ID |
+   | `GMAIL_CLIENT_SECRET` | The sender project's Client secret |
+   | `GMAIL_REFRESH_TOKEN` | The Refresh token from Playground Step 2 |
 
-   Supabase provides the built-in Edge Function credentials. Keep the Resend key in Edge Function Secrets. [Supabase function secrets](https://supabase.com/docs/guides/functions/secrets)
-5. Open **Edge Functions → Deploy a new function → Via Editor**. Name it `space-invitations`. Replace `index.ts` with the [entry point](supabase/functions/space-invitations/index.ts). Add a second file named `email.ts` and paste the [email template and delivery helper](supabase/functions/space-invitations/email.ts). Deploy, then open **Details** for the function and turn off **Verify JWT with legacy secret**. The function checks the caller's session with Supabase Auth before performing any invitation operations. [Supabase Dashboard deployment](https://supabase.com/docs/guides/functions/quickstart-dashboard)
+   Keep the client secret and refresh token in Supabase Edge Function Secrets. Supabase supplies its own built-in credentials to the function. The Google sign-in settings in Supabase stay as they are. Once delivery works, you can remove the Playground redirect URI from the sender client. Restore it temporarily if you ever need to authorize again. [Supabase function secrets](https://supabase.com/docs/guides/functions/secrets) · [Google's Playground cleanup instructions](https://developers.google.com/admob/api/v1/how-tos/playground)
 
-### Activate the database changes and publish the frontend
+### Optional Resend setup
 
-6. Once the Edge Function and secrets are ready, open **SQL Editor → New query** in **jewgle**. Paste all of [202612040002_space_email_invitations.sql](supabase/migrations/202612040002_space_email_invitations.sql) and click **Run** once. Apply earlier migrations first if any are pending. This step disables legacy shared invitation links immediately. Existing accounts and memberships stay in place.
-7. Merge the frontend changes and wait for the Cloudflare Pages production deployment. Open a space you manage, select **Add people**, and send a test invitation. Open it in a separate browser profile and sign in with the invited Google account. Confirm the requested space opens. If delivery fails, check Resend's email activity and the Supabase function logs, correct the configuration, then use **Retry** beside the invitation after one minute.
-8. Owners and administrators can view, resend, and revoke invitations from **Add people**. Administrators can also open **Administration → Invitations** and select a space. Resending makes the previous link unusable and starts a fresh seven-day period. A new workspace member joins the invited space plus any active spaces with automatic membership enabled. Existing workspace members gain access to the invited space.
+If you already use a domain verified in Resend, set `INVITE_EMAIL_PROVIDER` to `resend`. Set `INVITE_APP_ORIGIN` to the website origin, `RESEND_API_KEY` to a Sending access key, and `INVITE_FROM_EMAIL` to a sender such as `Jewgle Chat <invites@notify.example.org>` on the verified domain. Leave link and open tracking disabled. Resend's test sender only delivers to the email on the Resend account. [Resend domain setup](https://resend.com/docs/dashboard/domains/introduction) · [Resend test-sender limit](https://resend.com/docs/knowledge-base/403-error-resend-dev-domain)
+
+### Deploy the function and activate invitations
+
+1. Open **Edge Functions → Deploy a new function → Via Editor**. Name it `space-invitations`. Copy the [entry point](supabase/functions/space-invitations/index.ts), [shared template and Resend helper](supabase/functions/space-invitations/email.ts), and [Gmail helper](supabase/functions/space-invitations/gmail.ts) into files named `index.ts`, `email.ts`, and `gmail.ts`. Deploy. Open **Details** for the function and turn off **Verify JWT with legacy secret**. The function validates the caller's session through Supabase Auth before any invitation operations. [Supabase Dashboard deployment](https://supabase.com/docs/guides/functions/quickstart-dashboard)
+2. When the Edge Function and secrets are ready, open **SQL Editor → New query** in **jewgle**. Paste all of [202612040002_space_email_invitations.sql](supabase/migrations/202612040002_space_email_invitations.sql) and click **Run** once. Apply earlier migrations first if any are pending. This step disables legacy shared invitation links immediately. Existing accounts and memberships stay in place.
+3. Merge the frontend changes and wait for the Cloudflare Pages production deployment. Open a space you manage, select **Add people**, and send a test invitation to a second Google account. Check the sender's **Sent** folder and the recipient's Inbox or Spam. Open the invitation in a separate browser profile and sign in with the invited account. Confirm the requested space opens.
+4. Owners and administrators can view, resend, and revoke invitations from **Add people**. Administrators can also open **Administration → Invitations** and select a space. Resending makes the previous link unusable and starts a fresh seven-day period. A new workspace member joins the invited space plus any active spaces with automatic membership enabled. Existing workspace members gain access to the invited space.
+
+### Troubleshoot Gmail delivery
+
+- If the app says delivery is unconfigured, compare the Edge Function secret names with the table. Check that the sender is a personal `@gmail.com` address and the origin has no trailing slash.
+- In **Edge Functions → space-invitations → Logs**, look for `gmail_oauth_failed`. Confirm you used the sender project's credentials in Playground and granted only `gmail.send` as the dedicated account. If Google revoked the grant or the token expired, repeat the Playground steps and replace `GMAIL_REFRESH_TOKEN`.
+- For `gmail_send_failed`, confirm that Gmail API is enabled in the sender project. Check the sender's **Sent** folder before retrying because Gmail may have accepted a request that timed out. Check your Gmail sending limits if Google rejects more messages. Once the issue is resolved, use **Retry** beside the invitation after one minute. [Gmail API error help](https://developers.google.com/workspace/gmail/api/guides/handle-errors)
 
 ## 6. Test against real services
 

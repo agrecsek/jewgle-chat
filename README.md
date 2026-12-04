@@ -35,7 +35,7 @@ The standard suite runs the real migrations in PGlite against fixture Auth and S
 - Paste or drop images into the composer, choose files, or use the camera control on mobile. Add individual captions or choose **Pixel art** to preserve hard edges.
 - Use **Files & media → Images** for the conversation gallery. The image viewer supports zoom, navigation, and download.
 - Use the message action menu to reply in a thread, react, star, pin, copy, or manage messages you sent.
-- Use **Add people** from a space you manage to email an invitation. Recipients accept with the matching Google account and open that space directly. Administrators can also manage invitations in **Administration → Invitations**. [Email setup](SETUP.md#5-enable-space-email-invitations)
+- Use **Add people** from a space you manage to email an invitation. Recipients accept with the matching Google account and open that space directly. Administrators can also manage invitations in **Administration → Invitations**. Use a free dedicated Gmail sender with the existing website address. [Email setup](SETUP.md#5-enable-space-email-invitations)
 - Jewgle Chat production deployment.
 
 ## Operational guides

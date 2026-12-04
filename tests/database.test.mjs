@@ -435,6 +435,10 @@ test('email invitations bind verified accounts to one space and track delivery a
     await as('alice','select revoke_space_email_invite($1,$2)',[room,item.id])
   }
   assert.equal((await prepare('alice',spamTarget)).status,'rate_limit')
+  for (const alias of ['testmail@gmail.com', 'test.mail@gmail.com', 'testmail+1@gmail.com', 'test.mail@googlemail.com', 'test.mail+2@gmail.com']) {
+    assert.equal((await prepare('admin', alias)).status, 'ready')
+  }
+  assert.equal((await prepare('alice', 'testmail+3@googlemail.com')).status, 'rate_limit')
   for (let i=0; i<9; i++) {
     const item = await accept('banned','f'.repeat(64))
     assert.equal(item.status,i===8?'rate_limit':'unavailable')

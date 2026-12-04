@@ -1,10 +1,19 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.120.0'
 import { deliverInvitation, invitationEmail } from './email.ts'
+import { gmailDelivery, gmailSenderPattern } from './gmail.ts'
 
 const url = Deno.env.get('SUPABASE_URL')!
 const anon = Deno.env.get('SUPABASE_ANON_KEY')!
 const service = createClient(url, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } })
 const origin = Deno.env.get('INVITE_APP_ORIGIN') ?? ''
+const provider = Deno.env.get('INVITE_EMAIL_PROVIDER') ?? 'gmail'
+const gmail = {
+  from: Deno.env.get('GMAIL_SENDER_EMAIL')?.trim() ?? '',
+  clientId: Deno.env.get('GMAIL_CLIENT_ID')?.trim() ?? '',
+  clientSecret: Deno.env.get('GMAIL_CLIENT_SECRET')?.trim() ?? '',
+  refreshToken: Deno.env.get('GMAIL_REFRESH_TOKEN')?.trim() ?? '',
+}
+const gmailConfigured = gmailSenderPattern.test(gmail.from) && gmail.clientId && gmail.clientSecret && gmail.refreshToken
 const apiKey = Deno.env.get('RESEND_API_KEY') ?? ''
 const from = Deno.env.get('INVITE_FROM_EMAIL') ?? ''
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -43,7 +52,8 @@ Deno.serve(async request => {
   const caller = createClient(url, anon, { global: { headers: { Authorization: authorization } }, auth: { persistSession: false } })
   const { data: { user } } = await caller.auth.getUser(authorization.slice(7))
   if (!user) return reply(401, { error: 'Sign in required.' })
-  if (!/^https:\/\/[a-z0-9.-]+$/i.test(origin) || !apiKey || !from) {
+  const configured = provider === 'gmail' ? gmailConfigured : provider === 'resend' && apiKey && from
+  if (!/^https:\/\/[a-z0-9.-]+$/i.test(origin) || !configured) {
     return reply(503, { error: 'Invitation email delivery has not been configured.' })
   }
   let body
@@ -62,6 +72,7 @@ Deno.serve(async request => {
     ...[...new Set<string>(members)].map(target_member => ({ target_member })),
   ]
   if (!targets.length) return reply(400, { error: 'Add at least one recipient.' })
+  const sendFromGmail = gmailDelivery(gmail)
   const results = []
   for (const target of targets) {
     const { data, error } = await service.rpc('prepare_space_email_invite', { actor: user.id, room: body.room, ...target })
@@ -71,10 +82,13 @@ Deno.serve(async request => {
       continue
     }
     if (data.status !== 'ready') { results.push({ status: data.status }); continue }
-    const delivered = await deliverInvitation(apiKey, from, data.email, data.generation,
-      invitationEmail(origin, data.token, data.inviter, data.space_name))
+    const email = invitationEmail(origin, data.token, data.inviter, data.space_name)
+    const delivery = provider === 'gmail'
+      ? await sendFromGmail(data.email, email)
+      : await deliverInvitation(apiKey, from, data.email, data.generation, email) ? 'sent' : 'resend_send_failed'
+    const delivered = delivery === 'sent'
     const update = await service.rpc('record_space_email_delivery', { invite: data.id, revision: data.generation, delivered })
-    if (!delivered || update.error) console.warn(JSON.stringify({ event: 'space_invite_delivery', result: delivered ? 'status_update_failed' : 'send_failed' }))
+    if (!delivered || update.error) console.warn(JSON.stringify({ event: 'space_invite_delivery', result: delivered ? 'status_update_failed' : delivery }))
     results.push({ status: delivered ? 'sent' : 'failed' })
   }
   return reply(200, { results })
