@@ -80,6 +80,38 @@ The CLI reads the function settings in `supabase/config.toml`. The media functio
 
 For local Vite development against the same Supabase project, explicitly add `http://localhost:5173` to `ALLOWED_ORIGINS` and remove it when you finish. Supabase buckets should remain private. The provider's project upload limit must permit the largest configured file, up to the free-tier maximum. Set database upload limits below any separate gateway limit.
 
+### Upgrade an existing project with the Storage upload fix
+
+1. Open the Supabase project and select **SQL Editor → New query**. Copy the full
+   [202612040001_storage_upload_commit.sql](supabase/migrations/202612040001_storage_upload_commit.sql)
+   file into the editor, then click **Run** once. Apply any earlier pending
+   migrations first. The upgrade checks the final Storage object at transaction
+   commit. The permission probe rolls back before this check. The migration
+   preserves existing reservations, buckets, objects, and access policies. The
+   updated Edge Function confirms that Storage actually committed the object
+   before returning upload success.
+2. Verify the two triggers in a new SQL Editor query. Both rows should report
+   `deferrable = true` and `initially_deferred = true`.
+
+   ```sql
+   select tgname, tgdeferrable as deferrable, tginitdeferred as initially_deferred
+   from pg_trigger
+   where tgrelid = 'storage.objects'::regclass
+     and tgname in ('jewgle_storage_commit_guard', 'jewgle_storage_update_guard')
+   order by tgname;
+   ```
+
+3. In **Edge Functions → media → Code**, replace the existing `index.ts` with
+   [the updated file](supabase/functions/media/index.ts). Keep
+   `file-validation.ts` beside it and click **Deploy updates**. Keep the
+   existing JWT setting and secrets. The `media-cleanup` function needs no
+   redeployment for this fix.
+4. Retry a small PNG, JPEG, or GIF. Send the message and check that another
+   member of the conversation can download the file. If a write fails, look in
+   **Edge Functions → media → Logs** for `media_upload_failed`. The structured
+   entry includes the stage, a request reference, and a classified error when
+   available. File data, paths, and credentials are excluded from these logs.
+
 ### Schedule cleanup
 
 In **Integrations → Cron**, enable Cron and create a job to run hourly. Enable `pg_net` and Vault if the HTTP-job UI requires them. Store the same value as the Edge Function's `MEDIA_CLEANUP_SECRET` in Supabase Vault under `jewgle_media_cleanup_secret`. Choose SQL for the job, set the schedule to `17 * * * *`, and use the SQL below with your project reference.

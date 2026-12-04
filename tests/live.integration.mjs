@@ -5,6 +5,8 @@ import { test } from 'node:test'
 import { createClient } from '@supabase/supabase-js'
 import { Client } from 'pg'
 
+import { checkStorageApi } from './storage-api-checks.mjs'
+
 function localConfig() {
   const status = execFileSync(process.env.SUPABASE_CLI || 'supabase', ['status', '--output', 'env'], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
@@ -125,6 +127,18 @@ test('live local Supabase Auth, PostgreSQL, Realtime, Edge upload and private St
     assert.ok((await account.client.storage.from('jewgle-media').download(mediaKey)).error, 'An out-of-room caller cannot fetch a known file path')
   }
   assert.equal((await expected(reader.client.rpc('media_page', { room: privateRoom, category_value: 'image' })))[0].caption, 'Local live integration')
+  const group = await expected(admin.client.rpc('start_conversation', { recipient_ids: [alice.id, reader.id], group_title: 'Storage test group' }))
+  const direct = await expected(admin.client.rpc('start_conversation', { recipient_ids: [alice.id], group_title: null }))
+  await checkStorageApi({
+    operator, admin, member: alice, outsider, space: general, group, direct,
+    reserve: (actor, room, name, size) => expected(operator.rpc('reserve_upload', { actor: actor.id, room, original_name: name, size_bytes: size })),
+    cancel: (actor, file_id) => expected(actor.client.rpc('cancel_upload', { file_id })),
+    publish: (actor, room, asset) => expected(actor.client.rpc('send_message', { room, message: crypto.randomUUID(), content: '', attachment_ids: [asset] })),
+    getUploadedAt: async id => (await db.query('select uploaded_at from message_attachments where id=$1', [id])).rows[0].uploaded_at,
+    confirm: (actor, file_id) => expected(operator.rpc('confirm_media_upload', { actor: actor.id, file_id })),
+    expire: id => db.query("update message_attachments set expiry=now()-interval '1 second' where id=$1", [id]),
+    getAvatarPath: async id => (await db.query('select avatar_path from profiles where id=$1', [id])).rows[0].avatar_path,
+  })
   await expected(admin.client.rpc('admin_member', { account: reader.id, operation: 'ban' }))
   assert.deepEqual(await expected(reader.client.rpc('message_page', { room: general })), [])
   assert.ok((await reader.client.storage.from('jewgle-media').download(mediaKey)).error, 'The existing token cannot read storage after a ban')
