@@ -1,41 +1,33 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Clipboard, Database, Hash, Link2, Plus, Shield, Trash2, Users } from 'lucide-react'
+import { Database, Hash, MailPlus, Shield, Trash2, Users } from 'lucide-react'
 import { errorText, rpc, supabase } from './api'
-import type { AdminMember, AppSettings, Invite, Member, Room, Space } from './types'
+import type { AdminMember, AppSettings, Member, Room, Space } from './types'
 import { bytesLabel, dayLabel } from './types'
 import { Avatar, Empty, IconButton, Modal } from './ui'
+import { SpaceInvitations } from './SpaceInvitations'
 import { SpaceEditor } from './SpaceEditor'
 
 type StorageUsage = { used_bytes: number; budget_bytes: number; shared_files: { id: string; conversation_id: string; filename: string; bytes: number; room_name: string }[] }
 type Props = { userId: string; rooms: Room[]; spaces: Record<string, Space>; members: Member[]; close: () => void; refresh: () => Promise<void>; reloadSettings: () => Promise<void> }
 const mib = 1024 * 1024
-function localDate(date: Date) {
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
-}
-
 export function Admin({ userId, rooms, spaces, members, close, refresh, reloadSettings }: Props) {
   const [tab, setTab] = useState('Invitations')
-  const [invites, setInvites] = useState<Invite[]>([])
   const [people, setPeople] = useState<AdminMember[]>([])
   const [settings, setSettings] = useState<AppSettings>()
   const [usage, setUsage] = useState<StorageUsage>()
-  const [limit, setLimit] = useState(10)
-  const [expiry, setExpiry] = useState(() => localDate(new Date(Date.now() + 7 * 86400000)))
-  const [generated, setGenerated] = useState('')
+  const [inviteSpace, setInviteSpace] = useState('')
   const [feedback, setFeedback] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [room, setRoom] = useState('')
   const [confirmAction, setConfirmAction] = useState<{ title: string; run: () => Promise<unknown> }>()
   const load = useCallback(async () => {
-    const [invitationRows, memberRows, config, storage] = await Promise.all([
-      supabase.from('invitations').select('id,created_at,expires_at,max_uses,uses,revoked_at').order('created_at', { ascending: false }),
+    const [memberRows, config, storage] = await Promise.all([
       rpc<AdminMember[]>('admin_members'),
       supabase.from('app_settings').select('*').single(),
       rpc<StorageUsage[]>('admin_storage'),
     ])
-    if (invitationRows.error || config.error) throw invitationRows.error || config.error
-    setInvites(invitationRows.data as Invite[])
+    if (config.error) throw config.error
     setPeople(memberRows)
     setSettings(config.data as AppSettings)
     setUsage(storage[0])
@@ -54,11 +46,6 @@ export function Admin({ userId, rooms, spaces, members, close, refresh, reloadSe
       video_limit: config.video_bytes, per_message: config.attachments_per_message, total_budget: config.storage_budget, extensions_allowed: config.allowed_extensions,
     })
   }
-  const link = location.origin + '/join?code=' + generated
-  const copy = async (text: string, label: string) => {
-    try { await navigator.clipboard.writeText(text); setFeedback(label + ' copied.') }
-    catch { setError('Copy manually from the invitation fields.') }
-  }
   const spaceRooms = rooms.filter(item => item.kind === 'space')
   const selectedSpace = spaceRooms.find(item => item.id === room)
   const percentage = usage ? Math.round(100 * usage.used_bytes / usage.budget_bytes) : 0
@@ -69,20 +56,14 @@ export function Admin({ userId, rooms, spaces, members, close, refresh, reloadSe
       {error && <p className="form-error" role="alert">{error}</p>}{feedback && <p className="form-feedback" role="status">{feedback}</p>}
       {confirmAction && <div className="confirmation"><b>{confirmAction.title}</b><button className="danger" disabled={busy} onClick={() => { void action(confirmAction.run); setConfirmAction(undefined) }}>Confirm</button><button className="secondary" onClick={() => setConfirmAction(undefined)}>Cancel</button></div>}
       {tab === 'Invitations' && <>
-        <div className="admin-heading"><span className="admin-icon"><Link2 size={21} /></span><div><h3>Share an invitation</h3><p>Friends can join with Google until the link expires or reaches its registration limit.</p></div></div>
-        <form className="admin-form" onSubmit={event => { event.preventDefault(); void action(async () => {
-          const result = await rpc<{ code: string }[]>('create_invite', { maximum: limit, expires: new Date(expiry).toISOString() })
-          setGenerated(result[0].code)
-        }, 'Invitation generated.') }}>
-          <label>Maximum registrations<input required type="number" min={1} max={100} value={limit} onChange={event => setLimit(Number(event.target.value))} /></label>
-          <label>Expires<input required type="datetime-local" value={expiry} onChange={event => setExpiry(event.target.value)} /></label>
-          <button className="primary" disabled={busy}><Plus size={16} /> Generate invitation</button>
-        </form>
-        {generated && <div className="generated"><label>Invitation link<input readOnly value={link} onFocus={event => event.target.select()} /></label><IconButton label="Copy invitation link" onClick={() => void copy(link, 'Invitation link')}><Clipboard size={17} /></IconButton><label>Invitation code<input readOnly value={generated} onFocus={event => event.target.select()} /></label><IconButton label="Copy invitation code" onClick={() => void copy(generated, 'Invitation code')}><Clipboard size={17} /></IconButton></div>}
-        {settings && <label className="check-line"><input type="checkbox" checked={settings.registrations_open} disabled={busy} onChange={event => void action(() => updateConfig({ ...settings, registrations_open: event.target.checked }))} /> Allow new registrations</label>}
-        {!!invites.length && <ul className="admin-list">{invites.map(invite => <li key={invite.id}><span><b>{invite.uses} / {invite.max_uses} used</b><small>Expires {dayLabel(invite.expires_at)} · {invite.revoked_at ? 'Revoked' : new Date(invite.expires_at).getTime() <= Date.now() ? 'Expired' : invite.uses === invite.max_uses ? 'Full' : 'Active'}</small></span>
-          {!invite.revoked_at && <button className="secondary" disabled={busy} onClick={() => void action(() => rpc('revoke_invite', { invite: invite.id }), 'Invitation revoked.')}>Revoke</button>}
-        </li>)}</ul>}
+        <div className="admin-heading"><span className="admin-icon"><MailPlus size={21} /></span><div><h3>Email invitations</h3><p>Choose a space to send invitations or manage links already sent.</p></div></div>
+        {settings && <label className="check-line"><input type="checkbox" checked={settings.registrations_open} disabled={busy} onChange={event => void action(() => updateConfig({ ...settings, registrations_open: event.target.checked }))} /> Allow new workspace registrations</label>}
+        <label className="field">Invitation space<select value={inviteSpace} onChange={event => setInviteSpace(event.target.value)}>
+          <option value="">Choose a space</option>
+          {spaceRooms.map(item => <option value={item.id} key={item.id}>{spaces[item.id]?.name ?? item.title}</option>)}
+        </select></label>
+        {inviteSpace && spaceRooms.some(item => item.id === inviteSpace) && <SpaceInvitations key={inviteSpace} room={inviteSpace}
+          archived={!!spaceRooms.find(item => item.id === inviteSpace)?.archived_at} />}
       </>}
       {tab === 'Members' && <>
         <div className="admin-heading"><span className="admin-icon"><Users size={21} /></span><div><h3>Members</h3><p>{people.filter(person => !person.disabled_at).length} active members</p></div></div>

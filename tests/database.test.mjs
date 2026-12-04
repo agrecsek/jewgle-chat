@@ -17,7 +17,7 @@ async function setupDatabase(t, upgrade = true) {
     create role service_role bypassrls;
     create schema auth;
     create schema storage;
-    create table auth.users(id uuid primary key,email_confirmed_at timestamptz);
+    create table auth.users(id uuid primary key,email_confirmed_at timestamptz,email text);
     create table auth.identities(user_id uuid not null references auth.users, provider text not null, provider_id text not null, identity_data jsonb not null, primary key(provider,provider_id));
     create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
     grant usage on schema auth to anon,authenticated;
@@ -29,7 +29,7 @@ async function setupDatabase(t, upgrade = true) {
     create publication supabase_realtime;
   `)
   for (const file of (await readdir(migrations)).sort()) {
-    if (upgrade || !file.endsWith('_member_spaces.sql')) await db.exec(await readFile(new URL(file, migrations), 'utf8'))
+    if (!file.endsWith('_space_email_invitations.sql') && (upgrade || !file.endsWith('_member_spaces.sql'))) await db.exec(await readFile(new URL(file, migrations), 'utf8'))
   }
   return db
 }
@@ -37,7 +37,7 @@ async function setupDatabase(t, upgrade = true) {
 test('PostgreSQL migrations, role boundaries and messaging', async t => {
   const db = await setupDatabase(t)
   for (const [name, id] of Object.entries(accounts)) {
-    await db.query('insert into auth.users values($1, now())', [id])
+    await db.query('insert into auth.users(id,email_confirmed_at) values($1, now())', [id])
     await db.query('insert into auth.identities values($1,\'google\',$2,$3)', [id, 'google-' + name, JSON.stringify({
       name: name[0].toUpperCase() + name.slice(1),
       picture: 'https://lh3.googleusercontent.com/test',
@@ -297,7 +297,7 @@ test('legacy seed retirement preserves history, files, user spaces and direct me
   `)
   for (const name of ['admin','alice']) {
     const id = accounts[name]
-    await db.query('insert into auth.users values($1,now())', [id])
+    await db.query('insert into auth.users(id,email_confirmed_at) values($1,now())', [id])
     await db.query("insert into auth.identities values($1,'google',$2,$3)", [id, 'legacy-' + name, JSON.stringify({ name, email_verified: true })])
   }
   await db.query('select private.bootstrap_admin($1)', [accounts.admin])
@@ -338,4 +338,109 @@ test('legacy seed retirement preserves history, files, user spaces and direct me
     assert.deepEqual((await db.query('select name from storage.objects')).rows, [])
     await assert.rejects(db.query("select manage_space($1,null,null,null,false,'delete')", [direct]), /Space manager required/)
   } finally { await db.exec('reset role') }
+})
+
+test('email invitations bind verified accounts to one space and track delivery and revocation', async t => {
+  const db = await setupDatabase(t)
+  for (const [name, id] of Object.entries(accounts)) {
+    const email = name + '@example.test'
+    await db.query('insert into auth.users values($1,now(),$2)', [id, email])
+    await db.query("insert into auth.identities values($1,'google',$2,$3)", [id, 'email-' + name, JSON.stringify({
+      email, email_verified: name !== 'unverified', name,
+    })])
+  }
+  const rows = async (sql, args = []) => (await db.query(sql, args)).rows
+  const value = async (sql, args = []) => Object.values((await rows(sql, args))[0])[0]
+  const as = async (name, sql, args = []) => {
+    await rows("select set_config('request.jwt.claim.sub',$1,false)", [accounts[name] ?? ''])
+    await db.exec('set role ' + (name ? 'authenticated' : 'anon'))
+    try { return await rows(sql, args) } finally { await db.exec('reset role') }
+  }
+  const call = async (name, sql, args = []) => Object.values((await as(name, sql, args))[0])[0]
+  await rows('select private.bootstrap_admin($1)', [accounts.admin])
+  await rows("select private.enroll($1,'member')", [accounts.alice])
+  await rows("select private.enroll($1,'member')", [accounts.bob])
+  const legacy = (await as('admin', "select code from create_invite(10,now()+interval '1 day')"))[0].code
+  const room = await call('alice', "select create_space('Photo club','#','',false)")
+  const unrelated = await call('admin', "select create_space('Restricted','#','',false)")
+  const autoJoin = await call('admin', "select create_space('Open on entry','#','',true)")
+  await db.exec(await readFile(new URL('202612040002_space_email_invitations.sql', migrations), 'utf8'))
+  await assert.rejects(as('charlie', 'select redeem_invite($1)', [legacy]), /permission denied/)
+  await assert.rejects(as('admin', "select create_invite(2,now()+interval '1 day')"), /permission denied/)
+  assert.equal(await value('select count(*)::int from invitations where revoked_at is not null'), 1)
+  assert.equal(await call('charlie', 'select membership()'), 'invite')
+  assert.equal(await call('alice', 'select membership()'), 'member')
+  assert.equal(await call('admin', 'select membership()'), 'admin')
+  const prepare = (name, email, member = null, resend = null, space = room) => value(
+    'select prepare_space_email_invite($1,$2,$3,$4,$5)', [accounts[name], space, email, member, resend],
+  )
+  const accept = (name, token) => call(name, 'select accept_space_email_invite($1)', [token])
+  const listed = name => as(name, 'select * from space_email_invitations($1)', [room])
+
+  await assert.rejects(as('alice', "select prepare_space_email_invite($1,$2,'someone@example.test')", [accounts.alice,room]), /permission denied/)
+  await assert.rejects(as('alice', 'select * from private.space_email_invitations'), /permission denied/)
+  await assert.rejects(prepare('bob','charlie@example.test'), /Space manager required/)
+  await assert.rejects(listed('bob'), /Space manager required/)
+  const existing = await prepare('alice', null, accounts.bob)
+  assert.equal(existing.email, 'bob@example.test')
+  assert.equal((await listed('alice'))[0].recipient, 'bob')
+  assert.match(existing.token, /^[a-f0-9]{64}$/)
+  assert.equal(await value("select token_hash=extensions.digest($1,'sha256') from private.space_email_invitations where id=$2", [existing.token, existing.id]), true)
+  assert.equal((await prepare('alice', ' BOB@example.test ')).status, 'duplicate')
+  assert.equal((await accept('charlie', existing.token)).status, 'wrong_account')
+  assert.equal(await call('charlie', 'select membership()'), 'invite')
+  assert.deepEqual(await accept('bob', existing.token), { status: 'accepted', space_id: room, role: 'member' })
+  assert.equal((await accept('bob', existing.token)).status, 'unavailable')
+  assert.equal((await listed('admin'))[0].status, 'accepted')
+
+  const fresh = await prepare('admin', 'charlie@example.test')
+  assert.equal((await accept('unverified', fresh.token)).status, 'identity')
+  await rows('update app_settings set registrations_open=false')
+  assert.equal((await accept('charlie', fresh.token)).status, 'closed')
+  await rows('update app_settings set registrations_open=true')
+  assert.deepEqual(await accept('charlie', fresh.token), { status: 'accepted', space_id: room, role: 'member' })
+  const joined = await as('charlie', 'select conversation_id from conversation_members where user_id=$1', [accounts.charlie])
+  assert.deepEqual(joined.map(row => row.conversation_id).sort(), [room, autoJoin].sort())
+  assert.deepEqual(await as('charlie', 'select id from spaces where id=$1', [unrelated]), [])
+
+  const expired = await prepare('alice', 'expired@example.test')
+  assert.equal(await value("select expires_at-requested_at=interval '7 days' from private.space_email_invitations where id=$1", [expired.id]), true)
+  await rows("update private.space_email_invitations set expires_at=now()-interval '1 second' where id=$1", [expired.id])
+  assert.equal((await accept('expired', expired.token)).status, 'unavailable')
+  assert.equal((await listed('alice')).find(i => i.id === expired.id).status, 'expired')
+  await assert.rejects(as('bob', 'select revoke_space_email_invite($1,$2)', [room,expired.id]), /Space manager required/)
+  await as('alice', 'select revoke_space_email_invite($1,$2)', [room,expired.id])
+  assert.equal((await listed('alice')).find(i => i.id === expired.id).status, 'revoked')
+  assert.equal((await prepare('alice',null,null,expired.id)).status, 'unavailable')
+
+  const failed = await prepare('alice','outsider@example.test')
+  await rows('select record_space_email_delivery($1,$2,false)', [failed.id,failed.generation])
+  assert.equal((await listed('alice')).find(i => i.id === failed.id).delivery, 'failed')
+  assert.equal((await prepare('alice',null,null,failed.id)).status, 'cooldown')
+  await rows("update private.space_email_invitations set requested_at=now()-interval '2 minutes' where id=$1", [failed.id])
+  const retry = await prepare('alice',null,null,failed.id)
+  assert.notEqual(retry.token, failed.token)
+  assert.equal((await accept('outsider',failed.token)).status, 'unavailable')
+  await rows('select record_space_email_delivery($1,$2,false)', [failed.id,failed.generation])
+  assert.equal((await listed('alice')).find(i => i.id === failed.id).delivery, 'sending')
+  await rows('select record_space_email_delivery($1,$2,true)', [retry.id,retry.generation])
+  assert.equal((await listed('alice')).find(i => i.id === failed.id).delivery, 'sent')
+  await as('alice','select revoke_space_email_invite($1,$2)',[room,retry.id])
+  assert.equal((await accept('outsider',retry.token)).status, 'unavailable')
+
+  const spamTarget = 'repeat@example.test'
+  for (let i=0; i<5; i++) {
+    const item = await prepare('alice',spamTarget)
+    assert.equal(item.status,'ready')
+    await as('alice','select revoke_space_email_invite($1,$2)',[room,item.id])
+  }
+  assert.equal((await prepare('alice',spamTarget)).status,'rate_limit')
+  for (const alias of ['testmail@gmail.com', 'test.mail@gmail.com', 'testmail+1@gmail.com', 'test.mail@googlemail.com', 'test.mail+2@gmail.com']) {
+    assert.equal((await prepare('admin', alias)).status, 'ready')
+  }
+  assert.equal((await prepare('alice', 'testmail+3@googlemail.com')).status, 'rate_limit')
+  for (let i=0; i<9; i++) {
+    const item = await accept('banned','f'.repeat(64))
+    assert.equal(item.status,i===8?'rate_limit':'unavailable')
+  }
 })

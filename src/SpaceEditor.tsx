@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Archive, Download, Plus, Trash2 } from 'lucide-react'
+import { Archive, Download, MailPlus, Trash2 } from 'lucide-react'
 import { errorText, rpc, saveBlob } from './api'
+import { SpaceInvitations } from './SpaceInvitations'
 import type { Member, Message, Room, Space } from './types'
 
 type Candidate = { id: string; display_name: string }
@@ -22,7 +23,7 @@ export function SpaceEditor({ userId, room, space, members, refresh, onCreated, 
   const [autoJoin, setAutoJoin] = useState(space?.join_by_default ?? false)
   const [people, setPeople] = useState<Candidate[]>([])
   const [selected, setSelected] = useState<string[]>([])
-  const [person, setPerson] = useState('')
+  const [adding, setAdding] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [feedback, setFeedback] = useState('')
@@ -36,7 +37,6 @@ export function SpaceEditor({ userId, room, space, members, refresh, onCreated, 
   const fields = { space_name: name, space_icon: icon, details: description, default_join: autoJoin }
   const currentMembers = room ? members.filter(item => item.conversation_id === room.id) : []
   const initialOptions = people.filter(candidate => candidate.id !== userId)
-  const options = people.filter(candidate => !currentMembers.some(item => item.user_id === candidate.id))
   async function action(run: () => Promise<void>) {
     setBusy(true)
     setError('')
@@ -51,13 +51,6 @@ export function SpaceEditor({ userId, room, space, members, refresh, onCreated, 
     await refresh()
     if (operation === 'delete') onDeleted()
     else setFeedback(operation === 'archive' ? 'Space archived.' : operation === 'restore' ? 'Space restored.' : 'Space saved.')
-  }
-  async function addMember() {
-    if (!room || !person) return
-    await rpc('change_space_member', { room: room.id, account: person, add_member: true })
-    setPerson('')
-    await refresh()
-    setFeedback('Member added.')
   }
   async function removeMember(account: string) {
     if (!room) return
@@ -105,7 +98,7 @@ export function SpaceEditor({ userId, room, space, members, refresh, onCreated, 
       </div>
       <label>Description<textarea rows={2} maxLength={300} value={description} onChange={event => setDescription(event.target.value)} /></label>
       {!room && !!initialOptions.length && <fieldset className="space-member-picker">
-        <legend>Invite current members</legend>
+        <legend>Add current members</legend>
         {initialOptions.map(candidate => <label className="check-line" key={candidate.id}>
           <input type="checkbox" checked={selected.includes(candidate.id)} onChange={event => {
             setSelected(current => event.target.checked ? [...current, candidate.id] : current.filter(id => id !== candidate.id))
@@ -113,7 +106,7 @@ export function SpaceEditor({ userId, room, space, members, refresh, onCreated, 
         </label>)}
       </fieldset>}
       <label className="check-line"><input type="checkbox" checked={autoJoin} onChange={event => setAutoJoin(event.target.checked)} /> Add new members automatically</label>
-      <small className="space-setting-help">Adds future workspace members when they join, while the space is active. Invite current members separately. New space members can read its history.</small>
+      <small className="space-setting-help">Adds future workspace members when they join, while the space is active. Add current members separately. New space members can read its history.</small>
       <div className="admin-actions">
         <button className="primary" disabled={busy}>{room ? 'Save space' : 'Create space'}</button>
         {room && <>
@@ -128,13 +121,8 @@ export function SpaceEditor({ userId, room, space, members, refresh, onCreated, 
     </form>
     {room && <>
       <h4>Space members</h4>
-      <div className="admin-form">
-        <label>Invite a current member<select value={person} onChange={event => setPerson(event.target.value)}>
-          <option value="">Choose a member</option>
-          {options.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.display_name}</option>)}
-        </select></label>
-        <button type="button" className="secondary" disabled={busy || !person} onClick={() => void action(addMember)}><Plus size={16} /> Add member</button>
-      </div>
+      <button type="button" className="secondary" aria-expanded={adding} onClick={() => setAdding(value => !value)}><MailPlus size={16} /> Add people</button>
+      {adding && <SpaceInvitations room={room.id} archived={!!room.archived_at} />}
       <ul className="admin-list">{currentMembers.map(item => <li key={item.user_id}>
         <span>{people.find(candidate => candidate.id === item.user_id)?.display_name ?? 'Workspace member'}</span>
         {item.user_id === room.created_by ? <small>Owner</small> : <button type="button" className="secondary" disabled={busy} onClick={() => setConfirm({
