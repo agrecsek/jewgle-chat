@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Database, Hash, MailPlus, Shield, Trash2, Users } from 'lucide-react'
 import { errorText, rpc, supabase } from './api'
-import type { AdminMember, AppSettings, Member, Room, Space } from './types'
+import type { AdminMember, AppSettings, Member, Profile, Room, Space } from './types'
 import { bytesLabel, dayLabel } from './types'
 import { Avatar, Empty, IconButton, Modal } from './ui'
 import { SpaceInvitations } from './SpaceInvitations'
 import { SpaceEditor } from './SpaceEditor'
 
 type StorageUsage = { used_bytes: number; budget_bytes: number; shared_files: { id: string; conversation_id: string; filename: string; bytes: number; room_name: string }[] }
-type Props = { userId: string; rooms: Room[]; spaces: Record<string, Space>; members: Member[]; close: () => void; refresh: () => Promise<void>; reloadSettings: () => Promise<void> }
+type Props = { userId: string; rooms: Room[]; spaces: Record<string, Space>; members: Member[]; profiles: Record<string, Profile>; close: () => void; refresh: () => Promise<void>; reloadSettings: () => Promise<void> }
 const mib = 1024 * 1024
-export function Admin({ userId, rooms, spaces, members, close, refresh, reloadSettings }: Props) {
+export function Admin({ userId, rooms, spaces, members, profiles, close, refresh, reloadSettings }: Props) {
   const [tab, setTab] = useState('Invitations')
   const [people, setPeople] = useState<AdminMember[]>([])
   const [settings, setSettings] = useState<AppSettings>()
@@ -82,7 +82,7 @@ export function Admin({ userId, rooms, spaces, members, close, refresh, reloadSe
         <div className="admin-heading"><span className="admin-icon"><Hash size={21} /></span><div><h3>Spaces</h3><p>Create spaces and manage who can read and post.</p></div></div>
         <label className="field">Space<select value={selectedSpace?.id ?? ''} onChange={event => setRoom(event.target.value)}><option value="">Create a space</option>{spaceRooms.map(item => <option value={item.id} key={item.id}>{spaces[item.id]?.name ?? item.title}{item.archived_at ? ' (archived)' : ''}</option>)}</select></label>
         <SpaceEditor key={selectedSpace?.id ?? 'new'} userId={userId} room={selectedSpace}
-          space={selectedSpace && spaces[selectedSpace.id]} members={members} refresh={refresh}
+          space={selectedSpace && spaces[selectedSpace.id]} members={members} profiles={profiles} administrator refresh={refresh}
           canExport={members.some(item => item.user_id === userId && item.conversation_id === selectedSpace?.id)}
           onCreated={setRoom} onDeleted={() => setRoom('')} />
       </>}

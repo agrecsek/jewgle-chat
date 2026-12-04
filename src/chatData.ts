@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { rpc, supabase } from './api'
-import type { Attachment, Member, Message, Profile, Reaction, Room, Space, Summary } from './types'
+import type { Attachment, Member, Message, Profile, Quote, Reaction, Room, Space, Summary } from './types'
 
 export function useDirectory() {
   const [rooms, setRooms] = useState<Room[]>([])
@@ -16,7 +16,7 @@ export function useDirectory() {
       supabase.from('conversations').select('id,kind,title,created_by,archived_at,deleted_at').is('deleted_at', null),
       supabase.from('profiles').select('*'),
       supabase.from('spaces').select('*'),
-      supabase.from('conversation_members').select('conversation_id,user_id,removed_at,muted,pinned').is('removed_at', null),
+      supabase.from('conversation_members').select('conversation_id,user_id,removed_at,muted,pinned,space_role').is('removed_at', null),
       rpc<Summary[]>('room_summary'),
     ])
     if (c.error || p.error || s.error || m.error) throw c.error || p.error || s.error || m.error
@@ -41,12 +41,14 @@ const merge = (previous: Message[], next: Message[]) => {
   return [...merged.values()].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))
 }
 
-export function useTimeline(room: string, parent: string | null, report: (error: unknown) => void, anchor?: Message) {
+export function useTimeline(room: string, parent: string | null, report: (error: unknown) => void, anchor?: Message, parentQuote?: string | null) {
   const [messages, setMessages] = useState<Message[]>([])
   const [assets, setAssets] = useState<Attachment[]>([])
   const [reactions, setReactions] = useState<Reaction[]>([])
   const [stars, setStars] = useState(new Set<string>())
   const [pins, setPins] = useState(new Set<string>())
+  const [quotes, setQuotes] = useState<Record<string, Quote>>({})
+  const decorationRun = useRef(0)
   const [replies, setReplies] = useState<Record<string, number>>({})
   const [loading, setLoading] = useState(true)
   const [more, setMore] = useState(false)
@@ -103,12 +105,17 @@ export function useTimeline(room: string, parent: string | null, report: (error:
     finally { loadingOlder.current = false; if (mounted.current) setOlderLoading(false) }
   }
   const idsKey = [...messages.filter(message => !message.pending && !message.failed).map(message => message.id), ...(parent ? [parent] : [])].join(',')
+  const quoteKey = [...new Set([...messages.map(message => message.quoted_message_id), parentQuote].filter(Boolean))].join(',')
   const decorate = useCallback(async () => {
+    const sequence = ++decorationRun.current
+    const quoteIds = quoteKey.split(',').filter(Boolean)
+    const quoteRequests = Array.from({ length: Math.ceil(quoteIds.length / 60) }, (_, i) =>
+      rpc<Quote[]>('message_quote_previews', { room, quoted_ids: quoteIds.slice(i * 60, i * 60 + 60) }))
     const ids = idsKey.split(',').filter(Boolean)
-    if (!ids.length) return
+    if (!ids.length && !quoteIds.length) return
     // Batch IDs to keep PostgREST URL lengths bounded for long-lived rooms.
     const chunks = Array.from({ length: Math.ceil(ids.length / 60) }, (_, i) => ids.slice(i * 60, (i + 1) * 60))
-    const batches = await Promise.all(chunks.map(async chunk => {
+    const [batches, originals] = await Promise.all([Promise.all(chunks.map(async chunk => {
       const [a, r, s, p, t] = await Promise.all([
         supabase.from('message_attachments').select('*').in('message_id', chunk).is('removed_at', null),
         supabase.from('message_reactions').select('message_id,emoji,user_id,active').in('message_id', chunk).eq('active', true),
@@ -118,14 +125,15 @@ export function useTimeline(room: string, parent: string | null, report: (error:
       ])
       if (a.error || r.error || s.error || p.error) throw a.error || r.error || s.error || p.error
       return { a: a.data as Attachment[], r: r.data as Reaction[], s: s.data, p: p.data, t }
-    }))
-    if (!mounted.current) return
+    })), Promise.all(quoteRequests).catch(error => { report(error); return [] })])
+    if (!mounted.current || sequence !== decorationRun.current) return
+    setQuotes(Object.fromEntries(originals.flat().map(item => [item.id, item])))
     setAssets(batches.flatMap(batch => batch.a))
     setReactions(batches.flatMap(batch => batch.r))
     setStars(new Set(batches.flatMap(batch => batch.s.map(item => item.message_id))))
     setPins(new Set(batches.flatMap(batch => batch.p.map(item => item.message_id))))
     setReplies(Object.fromEntries(batches.flatMap(batch => batch.t.map(item => [item.parent_id, item.replies]))))
-  }, [idsKey, parent])
+  }, [idsKey, parent, quoteKey, report, room])
   const decorateRef = useRef(decorate)
   decorateRef.current = decorate
   useEffect(() => { void decorate().catch(report) }, [decorate, report])
@@ -140,7 +148,7 @@ export function useTimeline(room: string, parent: string | null, report: (error:
         const message = payload.new as Message
         if (!message.id) return
         if (message.parent_id === parent) setMessages(current => merge(current, [message]))
-        else if (!parent && message.parent_id) debounceDecorations()
+        if (payload.eventType === 'UPDATE' || (!parent && message.parent_id)) debounceDecorations()
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'message_reactions', filter: 'conversation_id=eq.' + room }, debounceDecorations)
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'message_attachments', filter: 'conversation_id=eq.' + room }, debounceDecorations)
@@ -156,5 +164,5 @@ export function useTimeline(room: string, parent: string | null, report: (error:
   }, [room, parent, reconcile, report, anchor])
 
   const put = (message: Message) => setMessages(current => merge(current, [message]))
-  return { messages, assets, reactions, stars, pins, replies, loading, older, more, olderLoading, put, decorate, reconcile }
+  return { messages, assets, reactions, stars, pins, replies, quotes, loading, older, more, olderLoading, put, decorate, reconcile }
 }

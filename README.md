@@ -29,12 +29,12 @@ The standard suite runs the real migrations in PGlite against fixture Auth and S
 
 ## Use the workspace
 
-- Use **+** beside **Spaces** to create a space and invite current members. Space owners can manage their own space from its conversation settings.
+- Use **+** beside **Spaces** to create a space and invite current members. Space owners can assign managers, transfer ownership, and archive or delete their space from conversation settings. Any space member can edit its name or description.
 - Click **New chat** to start a direct message or select several people and name a group.
 - Send with Enter. Use Shift+Enter for a new line, **B** for bold, backticks for inline code, and **@** to select a member.
 - Paste or drop images into the composer, choose files, or use the camera control on mobile. Add individual captions or choose **Pixel art** to preserve hard edges.
 - Use **Files & media → Images** for the conversation gallery. The image viewer supports zoom, navigation, and download.
-- Use the message action menu to reply in a thread, react, star, pin, copy, or manage messages you sent.
+- Use the message action menu to quote a message, reply in a thread, react, star, pin, copy, or manage messages you sent.
 - Use **Add people** from a space you manage to email an invitation. Recipients accept with the matching Google account and open that space directly. Administrators can also manage invitations in **Administration → Invitations**. Use a free dedicated Gmail sender with the existing website address. [Email setup](SETUP.md#5-enable-space-email-invitations)
 - Jewgle Chat production deployment.
 

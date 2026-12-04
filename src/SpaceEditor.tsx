@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react'
 import { Archive, Download, MailPlus, Trash2 } from 'lucide-react'
 import { errorText, rpc, saveBlob } from './api'
 import { SpaceInvitations } from './SpaceInvitations'
-import type { Member, Message, Room, Space } from './types'
+import { Avatar, Modal } from './ui'
+import { spaceRoleLabel } from './types'
+import type { Member, Message, Profile, Room, Space } from './types'
 
 type Candidate = { id: string; display_name: string }
 type SpaceEditorProps = {
@@ -10,13 +12,16 @@ type SpaceEditorProps = {
   room?: Room
   space?: Space
   members: Member[]
+  profiles: Record<string, Profile>
+  administrator?: boolean
+  detailsOnly?: boolean
   refresh: () => Promise<void>
   onCreated: (id: string) => void
   onDeleted: () => void
   canExport?: boolean
 }
 
-export function SpaceEditor({ userId, room, space, members, refresh, onCreated, onDeleted, canExport }: SpaceEditorProps) {
+export function SpaceEditor({ userId, room, space, members, profiles, administrator, detailsOnly, refresh, onCreated, onDeleted, canExport }: SpaceEditorProps) {
   const [name, setName] = useState(space?.name ?? '')
   const [icon, setIcon] = useState(space?.icon ?? '#')
   const [description, setDescription] = useState(space?.description ?? '')
@@ -27,15 +32,17 @@ export function SpaceEditor({ userId, room, space, members, refresh, onCreated, 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [feedback, setFeedback] = useState('')
-  const [confirm, setConfirm] = useState<{ question: string; run: () => Promise<void> }>()
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const creating = !room
+  const canControl = administrator || room?.created_by === userId
   useEffect(() => {
+    if (!creating) return
     let open = true
     void rpc<Candidate[]>('space_member_candidates').then(rows => { if (open) setPeople(rows) })
       .catch(failure => { if (open) setError(errorText(failure)) })
     return () => { open = false }
-  }, [])
+  }, [creating])
   const fields = { space_name: name, space_icon: icon, details: description, default_join: autoJoin }
-  const currentMembers = room ? members.filter(item => item.conversation_id === room.id) : []
   const initialOptions = people.filter(candidate => candidate.id !== userId)
   async function action(run: () => Promise<void>) {
     setBusy(true)
@@ -51,12 +58,6 @@ export function SpaceEditor({ userId, room, space, members, refresh, onCreated, 
     await refresh()
     if (operation === 'delete') onDeleted()
     else setFeedback(operation === 'archive' ? 'Space archived.' : operation === 'restore' ? 'Space restored.' : 'Space saved.')
-  }
-  async function removeMember(account: string) {
-    if (!room) return
-    await rpc('change_space_member', { room: room.id, account, add_member: false })
-    await refresh()
-    setFeedback('Member removed from this space.')
   }
   async function exportMessages() {
     if (!room) return
@@ -74,19 +75,29 @@ export function SpaceEditor({ userId, room, space, members, refresh, onCreated, 
   return <div className="stack-form">
     {error && <p className="form-error" role="alert">{error}</p>}
     {feedback && <p className="form-feedback" role="status">{feedback}</p>}
-    {confirm && <div className="confirmation">
-      <b>{confirm.question}</b>
-      <button className="danger" type="button" disabled={busy} onClick={() => {
-        const run = confirm.run
-        setConfirm(undefined)
-        void action(run)
-      }}>Confirm</button>
-      <button className="secondary" type="button" onClick={() => setConfirm(undefined)}>Cancel</button>
-    </div>}
+    {confirmDelete && canControl && <Modal title="Delete space?" close={() => setConfirmDelete(false)}>
+      <div className="stack-form">
+        <p>Members will lose access to {space?.name ?? room?.title ?? 'this space'}. Messages and files will remain stored.</p>
+        <div className="admin-actions">
+          <button className="danger" type="button" disabled={busy} onClick={() => {
+            setConfirmDelete(false)
+            void action(() => update('delete'))
+          }}>Confirm delete</button>
+          <button className="secondary" type="button" onClick={() => setConfirmDelete(false)}>Cancel</button>
+        </div>
+      </div>
+    </Modal>}
     <form className="stack-form" onSubmit={event => {
       event.preventDefault()
       void action(async () => {
-        if (room) { await update('update'); return }
+        if (room) {
+          if (detailsOnly) {
+            await rpc('edit_space_details', { room: room.id, space_name: name, details: description })
+            await refresh()
+            setFeedback('Space details saved.')
+          } else await update('update')
+          return
+        }
         const id = await rpc<string>('create_space', { ...fields, initial_members: selected })
         await refresh()
         onCreated(id)
@@ -94,7 +105,7 @@ export function SpaceEditor({ userId, room, space, members, refresh, onCreated, 
     }}>
       <div className="admin-form">
         <label>Name<input required maxLength={80} value={name} onChange={event => setName(event.target.value)} /></label>
-        <label>Icon<input required maxLength={8} value={icon} onChange={event => setIcon(event.target.value)} /></label>
+        {!detailsOnly && <label>Icon<input required value={icon} onChange={event => setIcon([...event.target.value].slice(0, 8).join(''))} /></label>}
       </div>
       <label>Description<textarea rows={2} maxLength={300} value={description} onChange={event => setDescription(event.target.value)} /></label>
       {!room && !!initialOptions.length && <fieldset className="space-member-picker">
@@ -105,31 +116,71 @@ export function SpaceEditor({ userId, room, space, members, refresh, onCreated, 
           }} /> {candidate.display_name}
         </label>)}
       </fieldset>}
-      <label className="check-line"><input type="checkbox" checked={autoJoin} onChange={event => setAutoJoin(event.target.checked)} /> Add new members automatically</label>
-      <small className="space-setting-help">Adds future workspace members when they join, while the space is active. Add current members separately. New space members can read its history.</small>
+      {!detailsOnly && (!room || canControl) && <><label className="check-line"><input type="checkbox" checked={autoJoin} onChange={event => setAutoJoin(event.target.checked)} /> Add new members automatically</label>
+      <small className="space-setting-help">Adds future workspace members when they join, while the space is active. Add current members separately. New space members can read its history.</small></>}
       <div className="admin-actions">
-        <button className="primary" disabled={busy}>{room ? 'Save space' : 'Create space'}</button>
-        {room && <>
-          <button type="button" className="secondary" disabled={busy} onClick={() => void action(() => update(room.archived_at ? 'restore' : 'archive'))}><Archive size={16} />{room.archived_at ? 'Restore' : 'Archive'}</button>
+        <button className="primary" disabled={busy}>{detailsOnly ? 'Save details' : room ? 'Save space' : 'Create space'}</button>
+        {room && !detailsOnly && <>
+          {canControl && <button type="button" className="secondary" disabled={busy} onClick={() => void action(() => update(room.archived_at ? 'restore' : 'archive'))}><Archive size={16} />{room.archived_at ? 'Restore' : 'Archive'}</button>}
           {canExport && <button type="button" className="secondary" disabled={busy} onClick={() => void action(exportMessages)}><Download size={16} /> Export messages</button>}
-          <button type="button" className="danger" disabled={busy} onClick={() => setConfirm({
-            question: 'Delete this space? Members will lose access. Messages and files will remain stored.',
-            run: () => update('delete'),
-          })}><Trash2 size={16} /> Delete space</button>
+          {canControl && <button type="button" className="danger" disabled={busy} onClick={() => setConfirmDelete(true)}><Trash2 size={16} /> Delete space</button>}
         </>}
       </div>
     </form>
-    {room && <>
+    {room && !detailsOnly && <>
       <h4>Space members</h4>
       <button type="button" className="secondary" aria-expanded={adding} onClick={() => setAdding(value => !value)}><MailPlus size={16} /> Add people</button>
       {adding && <SpaceInvitations room={room.id} archived={!!room.archived_at} />}
-      <ul className="admin-list">{currentMembers.map(item => <li key={item.user_id}>
-        <span>{people.find(candidate => candidate.id === item.user_id)?.display_name ?? 'Workspace member'}</span>
-        {item.user_id === room.created_by ? <small>Owner</small> : <button type="button" className="secondary" disabled={busy} onClick={() => setConfirm({
-          question: 'Remove this member from the space?',
-          run: () => removeMember(item.user_id),
-        })}>Remove</button>}
-      </li>)}</ul>
+      <SpaceMembers room={room} userId={userId} members={members} profiles={profiles} canManage canControl={canControl} refresh={refresh} />
     </>}
+  </div>
+}
+
+export function SpaceMembers({ room, userId, members, profiles, canManage, canControl, refresh }: {
+  room: Room; userId: string; members: Member[]; profiles: Record<string, Profile>; canManage: boolean
+  canControl: boolean; refresh: () => Promise<void>
+}) {
+  const [confirm, setConfirm] = useState<{ question: string; rpcName: string; account: string }>()
+  const [busy, setBusy] = useState(false)
+  const [failure, setFailure] = useState('')
+  async function change(operation: string, account: string, params = {}) {
+    setFailure('')
+    setBusy(true)
+    try { await rpc(operation, { room: room.id, account, ...params }); await refresh() }
+    catch (error) { setFailure(errorText(error)) }
+    finally { setBusy(false) }
+  }
+  return <div className="stack-form">
+    {failure && <p role="alert" className="form-error">{failure}</p>}
+    {confirm && <div className="confirmation" role="group" aria-label="Confirm membership change">
+      <span>{confirm.question}</span>
+      <button type="button" className="danger" disabled={busy} onClick={() => {
+        const { rpcName, account } = confirm
+        setConfirm(undefined)
+        void change(rpcName, account, rpcName === 'change_space_member' ? { add_member: false } : {})
+      }}>Confirm</button>
+      <button type="button" className="secondary" onClick={() => setConfirm(undefined)}>Cancel</button>
+    </div>}
+    <ul className="admin-list space-members">{members.filter(item => item.conversation_id === room.id).map(item => {
+      const profile = profiles[item.user_id]
+      const name = profile?.display_name ?? 'Workspace member'
+      const memberRole = item.user_id === room.created_by ? 'owner' : item.space_role ?? 'member'
+      return <li key={item.user_id}>
+        <Avatar profile={profile} size={34} />
+        <span><b>{name}{item.user_id === userId ? ' (you)' : ''}</b><small>{spaceRoleLabel[memberRole]}</small></span>
+        {canManage && memberRole !== 'owner' && (item.user_id !== userId || canControl) && <select
+          aria-label={'Manage ' + name} value="" disabled={busy} onChange={event => {
+            const operation = event.target.value
+            if (operation === 'owner') setConfirm({ question: 'Transfer ownership to ' + name + '? The current owner becomes a manager.', rpcName: 'transfer_space_ownership', account: item.user_id })
+            else if (operation === 'remove') setConfirm({ question: 'Remove ' + name + ' from this space?', rpcName: 'change_space_member', account: item.user_id })
+            else if (operation) void change('set_space_role', item.user_id, { new_role: operation })
+          }}>
+          <option value="">Manage</option>
+          <option value={memberRole === 'manager' ? 'member' : 'manager'}>Make {memberRole === 'manager' ? 'member' : 'manager'}</option>
+          {canControl && <option value="owner">Transfer ownership</option>}
+          {(canControl || memberRole === 'member') && <option value="remove">Remove</option>}
+        </select>}
+      </li>
+    })}</ul>
   </div>
 }

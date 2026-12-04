@@ -1,10 +1,10 @@
-import { Camera, File as FileIcon, ImagePlus, LoaderCircle, Paperclip, RotateCcw, Send, SmilePlus, X } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { Camera, File as FileIcon, ImagePlus, LoaderCircle, Paperclip, Quote as QuoteIcon, RotateCcw, Send, SmilePlus, X } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ChangeEvent, ClipboardEvent, DragEvent, FormEvent } from 'react'
 import { errorText, rpc, storage } from './api'
 import { optimizeImage } from './imageProcessing'
 import type { ImageMode } from './imageProcessing'
-import type { AppSettings, Attachment, Profile } from './types'
+import type { AppSettings, Attachment, Profile, Quote } from './types'
 import { bytesLabel, emoji } from './types'
 import { Avatar, IconButton } from './ui'
 
@@ -12,12 +12,12 @@ type DraftFile = {
   key: string; file: File; caption: string; mode: ImageMode; preview?: string; image: boolean; progress?: number
   phase: 'ready' | 'preparing' | 'uploading' | 'complete' | 'failed' | 'cancelled'; remote?: Attachment; error?: string
 }
-export type SendDraft = { id: string; body: string; files: Attachment[]; mentions: string[] }
-type Props = { room: string; profiles: Profile[]; settings?: AppSettings; placeholder: string; send: (draft: SendDraft) => Promise<void>; typing: () => void }
+export type SendDraft = { id: string; body: string; files: Attachment[]; mentions: string[]; quote?: Quote }
+type Props = { room: string; profiles: Profile[]; settings?: AppSettings; placeholder: string; quote?: Quote; quoteAuthor?: string; cancelQuote: (id: string) => void; send: (draft: SendDraft) => Promise<void>; typing: () => void }
 const imagePattern = /\.(?:jpeg|jpg|png|gif|webp|heic|heif|avif)$/i
 const fileLimit = 5
 
-export function Composer({ room, profiles, settings, placeholder, send, typing }: Props) {
+export function Composer({ room, profiles, settings, placeholder, quote, quoteAuthor, cancelQuote, send, typing }: Props) {
   const [body, setBody] = useState('')
   const [queue, setQueue] = useState<DraftFile[]>([])
   const [busy, setBusy] = useState(false)
@@ -26,6 +26,8 @@ export function Composer({ room, profiles, settings, placeholder, send, typing }
   const [status, setStatus] = useState('')
   const [mentionToken, setMentionToken] = useState<{ value: string; from: number; to: number }>()
   const [mentionIds, setMentionIds] = useState<Record<string, string>>({})
+  const form = useRef<HTMLFormElement>(null)
+  const restoreFocus = useRef(false)
   const composer = useRef<HTMLTextAreaElement>(null)
   const plainInput = useRef<HTMLInputElement>(null)
   const imageInput = useRef<HTMLInputElement>(null)
@@ -116,9 +118,22 @@ export function Composer({ room, profiles, settings, placeholder, send, typing }
       patch(item.key, { phase: controller.signal.aborted ? 'cancelled' : 'failed', error: controller.signal.aborted ? 'Upload cancelled' : errorText(error) })
     } finally { controllers.current.delete(item.key) }
   }
+  useLayoutEffect(() => {
+    if (busy || !restoreFocus.current) return
+    restoreFocus.current = false
+    if (document.hasFocus() && !document.querySelector('dialog[open]')) composer.current?.focus({ preventScroll: true })
+  }, [busy])
   async function submit(event?: FormEvent) {
     event?.preventDefault()
     if (submitLock.current || controllers.current.size || (!body.trim() && !items.current.length)) return
+    const active = document.activeElement
+    const mobile = matchMedia('(pointer: coarse), (max-width: 790px)').matches
+    let mayRefocus = !mobile && (active === document.body || !!form.current?.contains(active))
+    const cancelRefocus = (event: Event) => {
+      if (event.target !== active && event.target !== composer.current) mayRefocus = false
+    }
+    document.addEventListener('focusin', cancelRefocus)
+    document.addEventListener('pointerdown', cancelRefocus)
     submitLock.current = true
     setBusy(true)
     setStatus('')
@@ -134,15 +149,20 @@ export function Composer({ room, profiles, settings, placeholder, send, typing }
         return
       }
       const mentions = Object.entries(mentionIds).filter(([name]) => body.includes('@' + name)).map(([, id]) => id)
-      await send({ id: sendId.current, body: body.trim(), files: files.filter((file): file is Attachment => Boolean(file)), mentions })
+      await send({ id: sendId.current, body: body.trim(), files: files.filter((file): file is Attachment => Boolean(file)), mentions, quote })
+      if (!live.current) return
+      if (quote) cancelQuote(quote.id)
+      restoreFocus.current = mayRefocus
       for (const item of selected) if (item.preview) URL.revokeObjectURL(item.preview)
       update(() => [])
       setBody('')
       setMentionIds({})
       sendId.current = undefined
     } catch (error) {
-      setStatus(errorText(error))
+      if (live.current) setStatus(errorText(error))
     } finally {
+      document.removeEventListener('focusin', cancelRefocus)
+      document.removeEventListener('pointerdown', cancelRefocus)
       submitLock.current = false
       if (live.current) setBusy(false)
     }
@@ -168,7 +188,7 @@ export function Composer({ room, profiles, settings, placeholder, send, typing }
     setBody(body.slice(0, from) + text + body.slice(to))
     requestAnimationFrame(() => { composer.current?.focus(); composer.current?.setSelectionRange(from + text.length, from + text.length) })
   }
-  return <form className={'composer ' + (dragging ? 'dragging' : '')} onSubmit={event => void submit(event)} onDrop={drop}
+  return <form ref={form} className={'composer ' + (dragging ? 'dragging' : '')} onSubmit={event => void submit(event)} onDrop={drop}
     onDragEnter={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); dragCount.current++; setDragging(true) } }}
     onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault() }}
     onDragLeave={() => { dragCount.current = Math.max(0, dragCount.current - 1); if (!dragCount.current) setDragging(false) }}>
@@ -189,9 +209,13 @@ export function Composer({ room, profiles, settings, placeholder, send, typing }
       {(item.phase === 'failed' || item.phase === 'cancelled') && <IconButton label="Retry attachment" disabled={busy} onClick={() => void upload(item)}><RotateCcw size={15} /></IconButton>}
       <IconButton label={busy ? 'Cancel attachment' : 'Remove attachment'} disabled={busy && !controllers.current.has(item.key)} onClick={() => busy ? controllers.current.get(item.key)?.abort() : remove(item)}><X size={16} /></IconButton>
     </div>)}</div>}
+    {quote && <div className="composer-quote" aria-label="Quoted message preview">
+      <QuoteSummary quote={quote} author={quoteAuthor} />
+      <IconButton label="Cancel quote" disabled={busy} onClick={() => cancelQuote(quote.id)}><X size={16} /></IconButton>
+    </div>}
     <div className="composer-entry">
       {matching.length > 0 && <div className="mention-menu" aria-label="Mention suggestions">{matching.map(profile => <button type="button" key={profile.id} onClick={() => mention(profile)}><Avatar profile={profile} size={25} />{profile.display_name}</button>)}</div>}
-      <textarea ref={composer} aria-label="Message" rows={2} maxLength={8000} value={body} placeholder={placeholder} disabled={busy}
+      <textarea ref={composer} aria-label="Message" rows={2} maxLength={8000} value={body} placeholder={placeholder} readOnly={busy}
         onPaste={onPaste} onChange={event => write(event.target.value, event.target.selectionStart)} onKeyDown={event => {
           if (event.key === 'Escape') setMentionToken(undefined)
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -212,10 +236,20 @@ export function Composer({ room, profiles, settings, placeholder, send, typing }
         insert('**' + (body.slice(start, end) || 'bold') + '**')
       }}>B</IconButton>
       <span className="composer-spacer" />
-      <button className="send-button" type="submit" disabled={busy || queue.some(item => item.phase === 'preparing' || item.phase === 'uploading') || (!body.trim() && !queue.length)} aria-label="Send message">
+      <button className="send-button" type="submit"
+        onMouseDown={event => { if (document.activeElement === composer.current) event.preventDefault() }} disabled={busy || queue.some(item => item.phase === 'preparing' || item.phase === 'uploading') || (!body.trim() && !queue.length)} aria-label="Send message">
         {busy ? <LoaderCircle className="spin" size={17} /> : <Send size={16} />}<span>{busy ? 'Sending' : 'Send'}</span>
       </button>
     </div>
     {status && <p className="composer-status" role="alert">{status}</p>}
   </form>
+}
+
+
+export function QuoteSummary({ quote, author }: { quote: Quote; author?: string }) {
+  return <><QuoteIcon size={16} aria-hidden="true" /><span className="quote-copy">
+    <b>{author ?? 'Member'}</b>
+    {quote.excerpt && <span className="quote-excerpt">{quote.excerpt}</span>}
+    {quote.has_attachment && <small><Paperclip size={12} aria-hidden="true" /> Attachment</small>}
+  </span></>
 }

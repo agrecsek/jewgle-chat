@@ -147,7 +147,7 @@ img { max-inline-size: 100%; }
 .section-toggle { display: flex; align-items: center; gap: 6px; min-height: 34px; color: var(--ink); background: none; border: 0; font-size: .875rem; font-weight: 690; padding: 3px 5px; text-align: left; }
 .section-toggle svg { color: var(--faint); transition: transform .15s; }.section-toggle svg.closed { transform: rotate(-90deg); }
 .sidebar-section .icon-button { width: 29px; min-width: 29px; height: 29px; }
-.room-icon { display: inline-grid; flex: none; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: #e2e9ff; color: #345ba6; font-weight: 730; }
+.room-icon { display: inline-grid; flex: none; place-items: center; width: 26px; min-width: 26px; height: 26px; overflow: hidden; grid-template-columns: minmax(0, 1fr); border-radius: 7px; background: #e2e9ff; color: #345ba6; font-weight: 730; }
 .room-icon.large { width: 40px; height: 40px; font-size: 1.22rem; border-radius: 10px; }
 .room-icon.space-alt { color: #12714b; background: #dcefe6; }
 .room-icon.group,.room-icon.direct { color: var(--selected-ink); background: var(--selected); }
@@ -397,3 +397,18 @@ input[type=checkbox] { accent-color: var(--primary); width: 16px; height: 16px; 
 .space-member-picker legend { font-size: .85rem; font-weight: 650; padding-inline: 3px; }
 .space-member-picker label { min-height: 28px; }
 .space-setting-help { color: var(--muted); line-height: 1.4; }
+
+.room-glyph { display: block; max-width: calc(100% - 4px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; line-height: 1.15; }
+.room-glyph.compact { font-size: .66rem; }
+.room-icon.large .room-glyph.compact { font-size: .76rem; }
+.space-members > li > span:not(.avatar) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.composer-quote, .quoted-message { display: flex; align-items: flex-start; gap: 8px; max-width: 100%; border-radius: 8px; border-left: 3px solid var(--primary); background: var(--selected); color: var(--ink); text-align: left; padding: 7px 10px; font-size: .8rem; }
+.composer-quote { margin: 8px 8px 2px; }
+.quoted-message { margin-bottom: 5px; overflow: hidden; }
+.quoted-message.unavailable { color: var(--muted); }
+.quoted-message > svg, .composer-quote > svg { flex: none; margin-top: 2px; }
+.quote-copy { min-width: 0; display: grid; gap: 2px; }
+.composer-quote .quote-copy { flex: 1; }
+.quote-copy small { display: flex; align-items: center; gap: 4px; }
+.quote-excerpt { overflow-wrap: anywhere; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+@media (max-width: 790px) { .room-controls { flex-wrap: wrap; justify-content: flex-end; } }
