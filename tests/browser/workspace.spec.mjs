@@ -35,7 +35,7 @@ const entry = (id, body, sender = me, parent = null) => ({
 })
 const fixtureUser = { id: me, aud: 'authenticated', role: 'authenticated', app_metadata: { provider: 'google' }, user_metadata: {} }
 
-async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin' } = {}) {
+async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin', failFirstUpload = false } = {}) {
   const spaces = emptySpaces ? [] : [
     { id: general, name: 'Photo club', icon: '#', description: '', join_by_default: false },
     { id: projects, name: 'Planning', icon: '✦', description: '', join_by_default: false },
@@ -48,6 +48,7 @@ async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin
   const messages = [entry(welcome, 'Weekend photo walk?', member)]
   const files = []
   const requests = []
+  let failUpload = failFirstUpload
   await page.route(appOrigin + '/**', async route => {
     const url = new URL(route.request().url())
     const cleanPaths = { '/': '/index.html', '/join': '/index.html', '/auth/callback': '/index.html', '/privacy': '/privacy.html', '/terms': '/terms.html' }
@@ -82,6 +83,10 @@ async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin
       return route.fulfill({ headers: cors, contentType: pdfFile ? 'application/pdf' : 'image/png', body: pdfFile ? pdf : image })
     }
     if (url.pathname === '/functions/v1/media') {
+      if (failUpload) {
+        failUpload = false
+        return route.fulfill({ headers: cors, status: 409, json: { error: 'Upload could not be stored. Try again.' } })
+      }
       const body = request.postDataBuffer().toString('latin1')
       const filename = /filename="([^"]+)"/.exec(body)?.[1] ?? 'Uploaded.png'
       const caption = /name="caption"\r\n\r\n([^\r]+)/.exec(body)?.[1] ?? ''
@@ -326,4 +331,19 @@ test('a regular member creates and manages the first space from an empty workspa
   await manage.getByRole('button', { name: 'Confirm' }).click()
   await expect(page.getByText('No spaces yet')).toBeVisible()
   await expect(manage).toHaveCount(0)
+})
+
+test('a failed attachment can be retried and sent once', async ({ page }) => {
+  const requests = await setup(page, true, { failFirstUpload: true })
+  await page.goto(appOrigin)
+  await expect(page.getByText('Weekend photo walk?')).toBeVisible()
+  await page.locator('.composer input[type=file]').first().setInputFiles({ name: 'retry.png', mimeType: 'image/png', buffer: image })
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect(page.getByText('Upload could not be stored. Try again.')).toBeVisible()
+  expect(requests.filter(call => call.name === 'send_message')).toHaveLength(0)
+  await page.getByRole('button', { name: 'Retry attachment' }).click()
+  await expect(page.getByText('Uploaded', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect(page.getByRole('button', { name: 'Preview retry.png' })).toBeVisible()
+  expect(requests.filter(call => call.name === 'send_message')).toHaveLength(1)
 })
