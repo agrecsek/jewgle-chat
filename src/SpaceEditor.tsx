@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Archive, Download, MailPlus, Trash2 } from 'lucide-react'
+import { Archive, Check, ChevronDown, Download, Ellipsis, MailPlus, Trash2 } from 'lucide-react'
 import { errorText, rpc, saveBlob } from './api'
 import { SpaceInvitations } from './SpaceInvitations'
-import { Avatar, Modal } from './ui'
+import { Avatar, Modal, PopupMenu } from './ui'
 import { spaceRoleLabel } from './types'
-import type { Member, Message, Profile, Room, Space } from './types'
+import type { Member, Message, Profile, Room, Space, SpaceRole } from './types'
 
 type Candidate = { id: string; display_name: string }
 type SpaceEditorProps = {
@@ -167,19 +167,25 @@ export function SpaceMembers({ room, userId, members, profiles, canManage, canCo
       const memberRole = item.user_id === room.created_by ? 'owner' : item.space_role ?? 'member'
       return <li key={item.user_id}>
         <Avatar profile={profile} size={34} />
-        <span><b>{name}{item.user_id === userId ? ' (you)' : ''}</b><small>{spaceRoleLabel[memberRole]}</small></span>
-        {canManage && memberRole !== 'owner' && (item.user_id !== userId || canControl) && <select
-          aria-label={'Manage ' + name} value="" disabled={busy} onChange={event => {
-            const operation = event.target.value
-            if (operation === 'owner') setConfirm({ question: 'Transfer ownership to ' + name + '? The current owner becomes a manager.', rpcName: 'transfer_space_ownership', account: item.user_id })
-            else if (operation === 'remove') setConfirm({ question: 'Remove ' + name + ' from this space?', rpcName: 'change_space_member', account: item.user_id })
-            else if (operation) void change('set_space_role', item.user_id, { new_role: operation })
-          }}>
-          <option value="">Manage</option>
-          <option value={memberRole === 'manager' ? 'member' : 'manager'}>Make {memberRole === 'manager' ? 'member' : 'manager'}</option>
-          {canControl && <option value="owner">Transfer ownership</option>}
-          {(canControl || memberRole === 'member') && <option value="remove">Remove</option>}
-        </select>}
+        <span><b>{name}{item.user_id === userId ? ' (you)' : ''}</b></span>
+        {canManage && memberRole !== 'owner' && (item.user_id !== userId || canControl) ? <>
+          <PopupMenu label={name + ' role: ' + spaceRoleLabel[memberRole]} className="space-role-pill"
+            trigger={<>{spaceRoleLabel[memberRole]} <ChevronDown size={13} /></>}>
+            {(['owner','manager','member'] as SpaceRole[]).filter(choice => choice !== 'owner' || canControl).map(choice => (
+              <button key={choice} type="button" className={choice === memberRole ? 'current-role' : ''} disabled={busy}
+                aria-current={choice === memberRole ? 'true' : undefined} onClick={() => {
+                  if (choice === memberRole) return
+                  if (choice === 'owner') setConfirm({ question: 'Transfer ownership to ' + name + '? The current owner becomes a manager.', rpcName: 'transfer_space_ownership', account: item.user_id })
+                  else void change('set_space_role', item.user_id, { new_role: choice })
+                }}>{choice === memberRole && <Check size={15} aria-hidden="true" />}{spaceRoleLabel[choice]}</button>
+            ))}
+          </PopupMenu>
+          {(canControl || memberRole === 'member') && <PopupMenu className="icon-button" label={'Options for ' + name} trigger={<Ellipsis size={18} />}>
+            <button type="button" disabled={busy} onClick={() => setConfirm({
+              question: 'Remove ' + name + ' from this space?', rpcName: 'change_space_member', account: item.user_id,
+            })}>Remove member</button>
+          </PopupMenu>}
+        </> : <small className="space-role-pill">{spaceRoleLabel[memberRole]}</small>}
       </li>
     })}</ul>
   </div>

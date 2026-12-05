@@ -56,3 +56,35 @@ export function Avatar({ profile, size = 34, online, onClick }: { profile?: Prof
 export function Empty({ icon, title, description }: { icon: ReactNode; title: string; description?: string }) {
   return <div className="empty"><span className="empty-icon">{icon}</span><h3>{title}</h3>{description && <p>{description}</p>}</div>
 }
+
+export function PopupMenu({ label, className = '', children, trigger }: {
+  label: string
+  className?: string
+  children: ReactNode
+  trigger: ReactNode
+}) {
+  const button = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  const [open, setOpen] = useState(false)
+  function toggle() {
+    const popup = menu.current
+    const anchor = button.current
+    if (!popup || !anchor) return
+    if (popup.matches(':popover-open')) { popup.hidePopover(); return }
+    popup.showPopover()
+    const rect = anchor.getBoundingClientRect()
+    const { width, height } = popup.getBoundingClientRect()
+    popup.style.left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width)) + 'px'
+    popup.style.top = Math.max(8, rect.bottom + height + 8 <= window.innerHeight ? rect.bottom + 4 : rect.top - height - 4) + 'px'
+  }
+  return <>
+    <button className={className} ref={button} type="button" aria-label={label} aria-expanded={open}
+      onClick={toggle}>{trigger}</button>
+    <div className="top-popup popover" ref={menu} popover="auto" onToggle={event => setOpen(event.currentTarget.matches(':popover-open'))}
+      onClick={event => {
+        if (!(event.target instanceof Element) || !event.target.closest('button')) return
+        event.currentTarget.hidePopover()
+        button.current?.focus()
+      }}>{children}</div>
+  </>
+}

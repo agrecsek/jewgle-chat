@@ -12,7 +12,7 @@ import { Avatar, Empty, IconButton } from './ui'
 
 type Props = {
   room: string; parent?: Message; active: boolean; title: string; userId: string; profiles: Record<string, Profile>;
-  roomProfiles: Profile[]; settings?: AppSettings; archived?: boolean; moderator?: boolean; readAt?: string | null; anchor?: Message;
+  roomProfiles: Profile[]; settings?: AppSettings; archived?: boolean; closed?: boolean; departure?: { name: string; time: string }; moderator?: boolean; readAt?: string | null; anchor?: Message;
   onRead?: (message: Message) => void; onThread?: (message: Message) => void; onProfile: (profile: Profile) => void;
   onJump: (message: Message) => Promise<void>; onViewer: (request: ViewerRequest) => void; report: (error: unknown) => void; online: (id: string) => boolean
   typingNames: string[]; typing: () => void
@@ -30,7 +30,7 @@ export function MessageBody({ body }: { body: string }) {
   </div>
 }
 
-export function Conversation({ room, parent, active, title, userId, profiles, roomProfiles, settings, archived, moderator, readAt, anchor, onRead, onThread, onProfile, onJump, onViewer, report, online, typingNames, typing }: Props) {
+export function Conversation({ room, parent, active, title, userId, profiles, roomProfiles, settings, archived, closed, departure, moderator, readAt, anchor, onRead, onThread, onProfile, onJump, onViewer, report, online, typingNames, typing }: Props) {
   const timeline = useTimeline(room, parent?.id ?? null, report, anchor, parent?.quoted_message_id)
   const list = useRef<HTMLDivElement>(null)
   const bottom = useRef<HTMLDivElement>(null)
@@ -214,13 +214,16 @@ export function Conversation({ room, parent, active, title, userId, profiles, ro
         {timeline.loading ? <p className="timeline-loading" role="status">Loading messages…</p> :
           !timeline.messages.length && !parent ? <Empty icon={<MessageCircle size={25} />} title={'Start the conversation'} description={'Messages and files shared in ' + title + ' will appear here.'} /> :
           timeline.messages.map((message, index) => renderMessage(message, timeline.messages[index - 1]))}
+        {departure && <div className="date-divider direct-system-message" role="status">
+          <span>{departure.name} left the conversation · <time dateTime={departure.time}>{dayLabel(departure.time)}</time></span>
+        </div>}
         <div ref={bottom} />
       </div>
     </div>
     {jump && <button type="button" className="jump-bottom secondary" onClick={() => jumpBottom()}><ArrowDown size={16} /> Jump to latest</button>}
     <div className="composer-area">
       <div className="typing-status" aria-live="polite">{typingNames.length === 1 ? typingNames[0] + ' is typing…' : typingNames.length > 1 ? typingNames.join(', ') + ' are typing…' : ''}</div>
-      {archived ? <p className="archived-notice">This conversation is archived.</p> : parent?.deleted_at ? <p className="archived-notice">This thread is closed.</p> :
+      {archived ? <p className="archived-notice">{closed ? 'This conversation is read-only.' : 'This conversation is archived.'}</p> : parent?.deleted_at ? <p className="archived-notice">This thread is closed.</p> :
         <Composer room={room} profiles={roomProfiles} settings={settings} placeholder={parent ? 'Reply in thread' : 'Message ' + title}
           quote={draftQuote} quoteAuthor={draftQuote && profiles[draftQuote.sender_id]?.display_name}
           cancelQuote={id => setDraftQuote(current => current?.id === id ? undefined : current)} send={send} typing={typing} />}

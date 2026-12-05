@@ -194,7 +194,22 @@ If you already use a domain verified in Resend, set `INVITE_EMAIL_PROVIDER` to `
 5. Send a message, then use **Quote in reply** on it. Send the quote by pressing Enter and check that the message field is ready for your next message. Click the sent quote to jump to the original. Test **Leave space** with the second person and confirm their sidebar no longer shows the space.
 6. To transfer ownership, select **Transfer ownership** beside an active space member and confirm. The previous owner becomes a Manager and can leave. To retire a space, use **Manage space → Delete space** and confirm. The space disappears for all participants and its stored messages and files are retained.
 
-## 7. Test against real services
+## 7. Deploy direct conversation updates and invitation recovery
+
+1. Open **Supabase → jewgle → SQL Editor → New query**. If you have not run the PR #7 migration, complete section 6 first. Copy the entire raw [202612050001_direct_leaving_and_invitation_inbox.sql](supabase/migrations/202612050001_direct_leaving_and_invitation_inbox.sql), paste it into the editor, and click **Run** once. The migration keeps pending links, messages, attachments, and existing group conversations.
+2. Merge the frontend pull request after the SQL succeeds. Wait for **Cloudflare Pages → jewgle-chat → Deployments** to show the new production build. Your existing Google sign-in settings, Gmail sender credentials, and site address still apply. The existing `space-invitations`, `media`, and `media-cleanup` Edge Functions need no updates.
+3. Open Jewgle Chat using the production URL and refresh the page so the new bundle loads. Then follow the checklist below.
+
+### Production smoke test
+
+- **Existing invitation link and new signup.** In a fresh browser profile, open a still-valid invitation sent before the upgrade. Confirm Jewgle Chat recognizes the invitation before Google sign-in. Sign in with the intended Google account and check that the space opens and the account can sign back in. Use a separate valid link to repeat while already signed in.
+- **Invitation inbox.** Invite a verified Google email to two test spaces. Visit the homepage directly and sign in as that account. Verify **Your invitations** shows both entries. Decline one and join the other. An existing member can reach the same screen from **Account menu → Your invitations**.
+- **Wrong account and invitation states.** Open a valid link while signed in to another Google account. Confirm the page offers **Use a different Google account** and that the intended account can still use the link. Separately check a revoked link, an expired link if one is available, and a link that was already accepted.
+- **Outlook address.** Repeat with an Outlook email that is also the verified email on the recipient’s Google account. Choose that Google account for sign-in.
+- **Leave a DM.** From two test accounts, open the same DM and share a test file. Have one leave via the sidebar menu and confirm that only the remaining participant can see the departure notice, prior messages and file. Open a new DM between the two accounts and confirm it has no earlier history. Leave the old DM from the remaining account and verify it disappears.
+- **Roles and existing groups.** Open a test space’s member list, use the role pill to promote a member, and confirm that transferring ownership prompts for confirmation. In a test legacy group, open **Conversation settings → Convert to space** as the creator or a participating administrator. Check that the converted group appears under **Spaces** with its history and participants.
+
+## 8. Test against real services
 
 The local integration script uses throwaway Auth accounts and verifies the PostgREST, Realtime, Edge upload, and Storage paths of a running local Supabase stack. Run it against a freshly migrated local database used only for testing.
 
