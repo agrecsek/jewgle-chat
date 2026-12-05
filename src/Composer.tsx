@@ -1,11 +1,13 @@
-import { Camera, File as FileIcon, ImagePlus, LoaderCircle, Paperclip, Quote as QuoteIcon, RotateCcw, Send, SmilePlus, X } from 'lucide-react'
+import { Camera, File as FileIcon, ImagePlus, LoaderCircle, Paperclip, Quote as QuoteIcon, RotateCcw, Send, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ChangeEvent, ClipboardEvent, DragEvent, FormEvent } from 'react'
 import { errorText, rpc, storage } from './api'
 import { optimizeImage } from './imageProcessing'
 import type { ImageMode } from './imageProcessing'
 import type { AppSettings, Attachment, Profile, Quote } from './types'
-import { bytesLabel, emoji } from './types'
+import { bytesLabel } from './types'
+import { EmojiPicker } from './EmojiPicker'
+import { insertEmoji } from './emoji'
 import { Avatar, IconButton } from './ui'
 
 type DraftFile = {
@@ -22,7 +24,6 @@ export function Composer({ room, profiles, settings, placeholder, quote, quoteAu
   const [queue, setQueue] = useState<DraftFile[]>([])
   const [busy, setBusy] = useState(false)
   const [dragging, setDragging] = useState(false)
-  const [showEmoji, setShowEmoji] = useState(false)
   const [status, setStatus] = useState('')
   const [mentionToken, setMentionToken] = useState<{ value: string; from: number; to: number }>()
   const [mentionIds, setMentionIds] = useState<Record<string, string>>({})
@@ -137,7 +138,6 @@ export function Composer({ room, profiles, settings, placeholder, quote, quoteAu
     submitLock.current = true
     setBusy(true)
     setStatus('')
-    setShowEmoji(false)
     setMentionToken(undefined)
     sendId.current ??= crypto.randomUUID()
     try {
@@ -185,8 +185,10 @@ export function Composer({ room, profiles, settings, placeholder, quote, quoteAu
   function insert(text: string) {
     const from = composer.current?.selectionStart ?? body.length
     const to = composer.current?.selectionEnd ?? body.length
-    setBody(body.slice(0, from) + text + body.slice(to))
-    requestAnimationFrame(() => { composer.current?.focus(); composer.current?.setSelectionRange(from + text.length, from + text.length) })
+    const next = insertEmoji(body, from, to, text)
+    setBody(next.text)
+    setMentionToken(undefined)
+    requestAnimationFrame(() => { composer.current?.focus(); composer.current?.setSelectionRange(next.cursor, next.cursor) })
   }
   return <form ref={form} className={'composer ' + (dragging ? 'dragging' : '')} onSubmit={event => void submit(event)} onDrop={drop}
     onDragEnter={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); dragCount.current++; setDragging(true) } }}
@@ -228,13 +230,7 @@ export function Composer({ room, profiles, settings, placeholder, quote, quoteAu
       <IconButton label="Attach files" disabled={busy} onClick={() => plainInput.current?.click()}><Paperclip size={19} /></IconButton>
       <IconButton label="Upload images" disabled={busy} onClick={() => imageInput.current?.click()}><ImagePlus size={19} /></IconButton>
       <IconButton className="camera-button" label="Use camera" disabled={busy} onClick={() => cameraInput.current?.click()}><Camera size={19} /></IconButton>
-      <div className="emoji-wrapper"><IconButton label="Insert emoji" aria-expanded={showEmoji} disabled={busy} onClick={() => setShowEmoji(!showEmoji)}><SmilePlus size={19} /></IconButton>
-        {showEmoji && <div className="emoji-menu" aria-label="Emoji">{emoji.map(symbol => <button type="button" key={symbol} onClick={() => { insert(symbol); setShowEmoji(false) }}>{symbol}</button>)}</div>}</div>
-      <IconButton label="Bold" className="bold-button" disabled={busy} onClick={() => {
-        const start = composer.current?.selectionStart ?? body.length
-        const end = composer.current?.selectionEnd ?? start
-        insert('**' + (body.slice(start, end) || 'bold') + '**')
-      }}>B</IconButton>
+      <EmojiPicker disabled={busy} pick={insert} />
       <span className="composer-spacer" />
       <button className="send-button" type="submit"
         onMouseDown={event => { if (document.activeElement === composer.current) event.preventDefault() }} disabled={busy || queue.some(item => item.phase === 'preparing' || item.phase === 'uploading') || (!body.trim() && !queue.length)} aria-label="Send message">

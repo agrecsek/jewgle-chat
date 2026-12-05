@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile, readdir } from 'node:fs/promises'
 import { test } from 'node:test'
+import { emojiChoices } from '../src/emoji.ts'
 import { PGlite } from '@electric-sql/pglite'
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto'
 
@@ -29,7 +30,7 @@ async function setupDatabase(t, upgrade = true) {
     create publication supabase_realtime;
   `)
   for (const file of (await readdir(migrations)).sort()) {
-    if (!file.endsWith('_direct_leaving_and_invitation_inbox.sql') && !file.endsWith('_space_roles_quoted_replies.sql') && !file.endsWith('_space_email_invitations.sql') && (upgrade || !file.endsWith('_member_spaces.sql'))) await db.exec(await readFile(new URL(file, migrations), 'utf8'))
+    if (!file.endsWith('_notification_preferences_and_emoji.sql') && !file.endsWith('_direct_leaving_and_invitation_inbox.sql') && !file.endsWith('_space_roles_quoted_replies.sql') && !file.endsWith('_space_email_invitations.sql') && (upgrade || !file.endsWith('_member_spaces.sql'))) await db.exec(await readFile(new URL(file, migrations), 'utf8'))
   }
   return db
 }
@@ -687,4 +688,44 @@ test('DM departures, group conversion and the verified-email inbox enforce upgra
   const activeMember = await prepare('bob',another,'alice@example.test')
   assert.equal((await inbox('alice'))[0].id,activeMember.id)
   assert.equal((await respond('alice',activeMember.id)).status,'accepted')
+})
+
+test('notification preferences are private and every displayed emoji is allowed by the reaction RPC', async t => {
+  const db = await setupDatabase(t)
+  for (const filename of [
+    '202612040002_space_email_invitations.sql', '202612040003_space_roles_quoted_replies.sql',
+    '202612050001_direct_leaving_and_invitation_inbox.sql', '202612050002_notification_preferences_and_emoji.sql',
+  ]) await db.exec(await readFile(new URL(filename, migrations), 'utf8'))
+  const rows = async (sql,args = []) => (await db.query(sql,args)).rows
+  const as = async (who,sql,args = []) => {
+    await rows("select set_config('request.jwt.claim.sub',$1,false)", [accounts[who] ?? ''])
+    await db.exec('set role ' + (who ? 'authenticated' : 'anon'))
+    try { return await rows(sql,args) } finally { await db.exec('reset role') }
+  }
+  for (const who of ['alice','bob','charlie']) {
+    const email = who + '@example.test'
+    await rows('insert into auth.users values($1,now(),$2)',[accounts[who],email])
+    await rows("insert into auth.identities values($1,'google',$2,$3)",[accounts[who],who,JSON.stringify({ name:who, email, email_verified:true })])
+  }
+  for (const who of ['alice','bob']) await rows("select private.enroll($1,'member')",[accounts[who]])
+  assert.deepEqual(await as('alice','select notification_sounds, desktop_notifications from user_settings'),
+    [{ notification_sounds: true, desktop_notifications: false }])
+  await assert.rejects(as('', 'select set_notification_sounds(false)'), /permission denied/)
+  await as('charlie','select set_notification_sounds(false)')
+  assert.deepEqual(await as('charlie','select * from user_settings'), [])
+  await as('alice','select set_notification_sounds(false)')
+  assert.deepEqual(await as('alice','select notification_sounds, desktop_notifications from user_settings'),
+    [{ notification_sounds: false, desktop_notifications: false }])
+  assert.deepEqual(await as('bob','select notification_sounds from user_settings'), [{ notification_sounds: true }])
+  assert.deepEqual(await rows("select tablename from pg_publication_tables where pubname='supabase_realtime' and tablename in ('message_reads','user_settings') order by tablename"),
+    [{ tablename: 'message_reads' }, { tablename: 'user_settings' }])
+  const [{ id: room }] = await as('alice','select start_conversation($1) as id',[[accounts.bob]])
+  const [{ id }] = await as('alice',"select (send_message(gen_random_uuid(),$1,'**Older formatting**')).id",[room])
+  await assert.rejects(as('alice','select set_reaction($1,$2,true)',[id,'🧪']),/Unsupported reaction/)
+  for (const [emoji] of emojiChoices) await as('bob','select set_reaction($1,$2,true)',[id,emoji])
+  assert.deepEqual(new Set((await as('alice','select emoji from message_reactions where message_id=$1',[id])).map(row => row.emoji)),
+    new Set(emojiChoices.map(([emoji]) => emoji)))
+  await as('bob','select mark_read($1,$2)',[room,id])
+  assert.equal((await as('alice','select * from message_reads')).length,0)
+  assert.equal((await as('bob','select * from message_reads')).length,1)
 })

@@ -11,8 +11,16 @@ export function useDirectory() {
   const [summaries, setSummaries] = useState<Record<string, Summary>>({})
   const [loaded, setLoaded] = useState(false)
   const run = useRef(0)
+  const summaryRun = useRef(0)
+  const summaryApplied = useRef(0)
+  const applySummaries = useCallback((sequence: number, summary: Summary[]) => {
+    if (sequence < summaryApplied.current) return
+    summaryApplied.current = sequence
+    setSummaries(Object.fromEntries(summary.map(item => [item.conversation_id, item])))
+  }, [])
   const refresh = useCallback(async () => {
     const sequence = ++run.current
+    const summarySequence = ++summaryRun.current
     const [c, p, s, m, summary] = await Promise.all([
       supabase.from('conversations').select('id,kind,title,created_by,archived_at,deleted_at,direct_closed_at').is('deleted_at', null),
       supabase.from('profiles').select('*'),
@@ -27,13 +35,14 @@ export function useDirectory() {
     setSpaces(Object.fromEntries((s.data as Space[]).map(space => [space.id, space])))
     setMembers((m.data as Member[]).filter(member => !member.removed_at))
     setDepartures((m.data as Member[]).filter(member => member.left_at))
-    setSummaries(Object.fromEntries(summary.map(item => [item.conversation_id, item])))
+    applySummaries(summarySequence, summary)
     setLoaded(true)
-  }, [])
+  }, [applySummaries])
   const refreshSummaries = useCallback(async () => {
+    const sequence = ++summaryRun.current
     const summary = await rpc<Summary[]>('room_summary')
-    setSummaries(Object.fromEntries(summary.map(item => [item.conversation_id, item])))
-  }, [])
+    applySummaries(sequence, summary)
+  }, [applySummaries])
   return { rooms, profiles, spaces, members, departures, summaries, loaded, refresh, refreshSummaries }
 }
 
