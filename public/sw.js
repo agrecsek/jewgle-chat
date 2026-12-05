@@ -1,5 +1,5 @@
-const cacheName = 'jewgle-shell-v2'
-const shell = ['/offline.html', '/manifest.webmanifest', '/jewgle.png', '/icon-192.png', '/icon-512.png']
+const cacheName = 'jewgle-shell-v3'
+const shell = ['/offline.html', '/manifest.webmanifest', '/jewgle.png', '/jewgle-unread.png', '/message-chime.wav', '/icon-192.png', '/icon-512.png']
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(shell)))
 })

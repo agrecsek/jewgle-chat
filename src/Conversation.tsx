@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowDown, Copy, Ellipsis, MessageCircle, Pencil, Pin, Quote as QuoteIcon, SmilePlus, Star, Trash2 } from 'lucide-react'
+import { ArrowDown, Copy, Ellipsis, MessageCircle, Pencil, Pin, Quote as QuoteIcon, Star, Trash2 } from 'lucide-react'
 import { rpc } from './api'
 import { useTimeline } from './chatData'
+import { EmojiPicker } from './EmojiPicker'
 import { Composer, QuoteSummary } from './Composer'
 import type { SendDraft } from './Composer'
 import { AttachmentTile, webLinks } from './Media'
 import type { ViewerRequest } from './Media'
 import type { AppSettings, Message, Profile, Quote } from './types'
-import { clock, dayLabel, emoji } from './types'
+import { clock, dayLabel } from './types'
 import { Avatar, Empty, IconButton } from './ui'
 
 type Props = {
@@ -42,7 +43,7 @@ export function Conversation({ room, parent, active, title, userId, profiles, ro
   const highlightTimer = useRef(0)
   useEffect(() => () => window.clearTimeout(highlightTimer.current), [])
   const [jump, setJump] = useState(false)
-  const [menu, setMenu] = useState<{ id: string; mode: 'options' | 'reactions' }>()
+  const [menu, setMenu] = useState<string>()
   const [edit, setEdit] = useState<{ id: string; body: string }>()
   const [confirmDelete, setConfirmDelete] = useState('')
   const [pastRead] = useState(readAt)
@@ -178,14 +179,15 @@ export function Conversation({ room, parent, active, title, userId, profiles, ro
           {confirmDelete === message.id && <div className="confirmation"><span>Remove this message?</span><button className="danger" type="button" onClick={() => { perform('remove_message', { message: message.id }); setConfirmDelete('') }}>Remove</button>
             <button className="secondary" type="button" onClick={() => setConfirmDelete('')}>Cancel</button></div>}
         </div>
-        {(allowed || (original && !deleted && canQuote)) && <div className={'message-actions ' + (menu?.id === message.id ? 'open' : '')}>
+        {(allowed || (original && !deleted && canQuote)) && <div className={'message-actions ' + (menu === message.id ? 'open' : '')}>
           {canQuote && <IconButton label="Quote in reply" onClick={() => chooseQuote(message, contentFiles.length > 0)}><QuoteIcon size={16} /></IconButton>}
           {!original && <>
-          {!archived && <IconButton label="Add reaction" onClick={() => setMenu(menu?.id === message.id && menu.mode === 'reactions' ? undefined : { id: message.id, mode: 'reactions' })}><SmilePlus size={16} /></IconButton>}
+          {!archived && <EmojiPicker reaction pick={symbol => perform('set_reaction', {
+            message: message.id, symbol, enabled: !reactions.some(reaction => reaction.user_id === userId && reaction.emoji === symbol),
+          })} />}
           {!parent && <IconButton label="Reply in thread" onClick={() => { setMenu(undefined); onThread?.(message) }}><MessageCircle size={16} /></IconButton>}
-          <IconButton label="Message options" aria-expanded={menu?.id === message.id && menu.mode === 'options'} onClick={() => setMenu(menu?.id === message.id && menu.mode === 'options' ? undefined : { id: message.id, mode: 'options' })}><Ellipsis size={18} /></IconButton>
-          {menu?.id === message.id && menu.mode === 'reactions' && <div className="emoji-menu message-menu" onKeyDown={event => { if (event.key === 'Escape') setMenu(undefined) }}>{emoji.map(symbol => <button type="button" key={symbol} onClick={() => perform('set_reaction', { message: message.id, symbol, enabled: !reactions.some(reaction => reaction.user_id === userId && reaction.emoji === symbol) })}>{symbol}</button>)}</div>}
-          {menu?.id === message.id && menu.mode === 'options' && <div className="popover message-menu" onKeyDown={event => { if (event.key === 'Escape') setMenu(undefined) }}>
+          <IconButton label="Message options" aria-expanded={menu === message.id} onClick={() => setMenu(menu === message.id ? undefined : message.id)}><Ellipsis size={18} /></IconButton>
+          {menu === message.id && <div className="popover message-menu" onKeyDown={event => { if (event.key === 'Escape') setMenu(undefined) }}>
             {canQuote && <button type="button" onClick={() => chooseQuote(message, contentFiles.length > 0)}><QuoteIcon size={16} /> Quote in reply</button>}
             <button type="button" onClick={() => { void navigator.clipboard.writeText(message.body).catch(report); setMenu(undefined) }}><Copy size={16} /> Copy message</button>
             <button type="button" onClick={() => perform('set_message_star', { message: message.id, enabled: !timeline.stars.has(message.id) })}><Star size={16} />{timeline.stars.has(message.id) ? 'Unstar' : 'Star message'}</button>

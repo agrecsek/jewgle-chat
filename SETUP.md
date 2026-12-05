@@ -209,7 +209,21 @@ If you already use a domain verified in Resend, set `INVITE_EMAIL_PROVIDER` to `
 - **Leave a DM.** From two test accounts, open the same DM and share a test file. Have one leave via the sidebar menu and confirm that only the remaining participant can see the departure notice, prior messages and file. Open a new DM between the two accounts and confirm it has no earlier history. Leave the old DM from the remaining account and verify it disappears.
 - **Roles and existing groups.** Open a test space’s member list, use the role pill to promote a member, and confirm that transferring ownership prompts for confirmation. In a test legacy group, open **Conversation settings → Convert to space** as the creator or a participating administrator. Check that the converted group appears under **Spaces** with its history and participants.
 
-## 8. Test against real services
+## 8. Deploy notification sounds, unread favicon and emoji
+
+1. In **Supabase → jewgle → SQL Editor → New query**, copy and paste the entire raw [202612050002_notification_preferences_and_emoji.sql](supabase/migrations/202612050002_notification_preferences_and_emoji.sql). Click **Run** once after the PR #8 migration. This migration defaults sounds to on, keeps existing mutes and reactions, and adds the new reactions and Realtime subscriptions.
+2. After the SQL succeeds, merge PR #9 and wait for **Cloudflare Pages → jewgle-chat → Deployments** to show a successful production deployment. Reload Jewgle Chat. The existing media and invitation Edge Functions, Google settings, and Gmail credentials need no changes.
+3. Use the checklist below with two accounts. Keep the receiving account open in a separate browser profile or device.
+
+### Production smoke test
+
+- Click or tap in the receiving workspace once, then switch to another tab. Send a message from the other account to an unmuted DM and a space. Confirm the receiving device plays a short chime and shows a red dot on the tab. A browser may restrict background audio, particularly on mobile.
+- Open the same account in two tabs of the same browser profile and interact in each. Send one message and listen for a single chime. Send while the receiver is viewing another tab and confirm the message stays unread. Read all unmuted messages and confirm the original favicon returns.
+- Mute a space and a DM and repeat. Their in-app unread counts should still increase. Open **Account settings → Notification sounds**, turn sounds off, reload, and verify the setting is saved. The unread favicon still follows unread state.
+- In a message composer and a thread, place the cursor inside a draft, open the emoji picker, and insert an emoji. Check a new reaction such as 🗿, confirm older bold text still renders, and check the picker at a narrow mobile width.
+- Try a previously issued, still-valid invitation, a new two-person DM, and a private attachment download. These flows should work with the current configuration.
+
+## 9. Test against real services
 
 The local integration script uses throwaway Auth accounts and verifies the PostgREST, Realtime, Edge upload, and Storage paths of a running local Supabase stack. Run it against a freshly migrated local database used only for testing.
 

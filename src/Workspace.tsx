@@ -9,6 +9,7 @@ import { useDirectory } from './chatData'
 import { Conversation, MessageBody } from './Conversation'
 import { FilePanel, MediaViewer } from './Media'
 import type { ViewerRequest } from './Media'
+import { createNotificationSound } from './notificationSound'
 import { optimizeImage } from './imageProcessing'
 import { Avatar, Empty, IconButton, Modal, PopupMenu } from './ui'
 import { availabilityLabels, clock, dayLabel } from './types'
@@ -56,12 +57,13 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme, invit
   const [time, setTime] = useState(Date.now())
   const [foreground, setForeground] = useState(activeNow)
   const [notifications, setNotifications] = useState(false)
+  const [notificationSounds, setNotificationSounds] = useState<boolean | null>(null)
   const lastHeartbeat = useRef(0)
   const lastTyping = useRef<Record<string, number>>({})
   const readThrough = useRef<Record<string, string>>({})
   const initialRoomSelected = useRef(false)
-  const notifyState = useRef({ selected, foreground, notifications, members, profiles, mobileRoom })
-  notifyState.current = { selected, foreground, notifications, members, profiles, mobileRoom }
+  const notifyState = useRef({ selected, foreground, notifications, notificationSounds, members, profiles, mobileRoom })
+  notifyState.current = { selected, foreground, notifications, notificationSounds, members, profiles, mobileRoom }
   const searchInput = useRef<HTMLInputElement>(null)
   const me = profiles[userId]
   const memberships = members.filter(member => member.user_id === userId)
@@ -83,12 +85,13 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme, invit
     if (result.error) throw result.error
     setConfig(result.data as AppSettings)
   }, [])
+  useEffect(() => { void reloadSettings().catch(report) }, [reloadSettings, report])
+  const hasUnread = memberships.some(member => !member.muted && (summaries[member.conversation_id]?.unread ?? 0) > 0)
   useEffect(() => {
-    void reloadSettings().catch(report)
-    void supabase.from('user_settings').select('desktop_notifications').eq('user_id', userId).maybeSingle().then(result => {
-      if (result.data) setNotifications(result.data.desktop_notifications)
-    })
-  }, [reloadSettings, report, userId])
+    const favicon = document.getElementById('workspace-favicon')
+    favicon?.setAttribute('href', hasUnread ? '/jewgle-unread.png' : '/jewgle.png')
+    return () => favicon?.setAttribute('href', '/jewgle.png')
+  }, [hasUnread])
   useEffect(() => {
     if (!loaded || initialRoomSelected.current) return
     initialRoomSelected.current = true
@@ -114,6 +117,9 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme, invit
     let directoryTimer = 0
     let summaryTimer = 0
     let active = true
+    let preferenceVersion = 0
+    const sound = createNotificationSound(userId, () => notifyState.current.notificationSounds === true)
+    const recentInserts = new Set<string>()
     const updateDirectory = () => {
       window.clearTimeout(directoryTimer)
       directoryTimer = window.setTimeout(() => void refresh().catch(report), 100)
@@ -121,6 +127,13 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme, invit
     function updateSummary() {
       window.clearTimeout(summaryTimer)
       summaryTimer = window.setTimeout(() => void refreshSummaries().catch(report), 180)
+    }
+    async function fetchPreferences() {
+      const version = ++preferenceVersion
+      const result = await supabase.from('user_settings').select('desktop_notifications,notification_sounds').eq('user_id', userId).maybeSingle()
+      if (!active || version !== preferenceVersion || result.error) return
+      setNotifications(result.data?.desktop_notifications ?? false)
+      setNotificationSounds(result.data?.notification_sounds ?? true)
     }
     async function fetchPresence() {
       const result = await supabase.from('member_presence').select('user_id,active_until').gt('active_until', new Date().toISOString())
@@ -133,9 +146,12 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme, invit
     }
     function receive(message: Message) {
       const state = notifyState.current
-      if (!message.id || message.sender_id === userId || message.deleted_at) return
+      if (!message.id || message.sender_id === userId || message.deleted_at || recentInserts.has(message.id)) return
+      recentInserts.add(message.id)
+      if (recentInserts.size > 256) recentInserts.delete(recentInserts.values().next().value!)
       const member = state.members.find(item => item.user_id === userId && item.conversation_id === message.conversation_id)
       if (!member || member.muted || state.profiles[userId]?.availability === 'dnd') return
+      void sound.play(message.id)
       const mobile = matchMedia('(max-width: 790px)').matches
       if (state.foreground && state.selected === message.conversation_id && (!mobile || state.mobileRoom)) return
       const who = state.profiles[message.sender_id]?.display_name || 'A member'
@@ -150,7 +166,7 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme, invit
       }
     }
     const status = () => { setForeground(activeNow()); setDisconnected(!navigator.onLine); heartbeat(); if (activeNow()) updateDirectory() }
-    const reconnect = () => { status(); updateDirectory(); void fetchPresence() }
+    const reconnect = () => { status(); updateDirectory(); void fetchPresence(); void fetchPreferences() }
     const channel = supabase.channel('workspace:' + userId)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'conversation_members' }, updateDirectory)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, updateDirectory)
@@ -160,6 +176,13 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme, invit
         updateSummary()
         if (event.eventType === 'INSERT') receive(event.new as Message)
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'message_reads', filter: 'user_id=eq.' + userId }, updateSummary)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'user_settings', filter: 'user_id=eq.' + userId }, event => {
+        const settings = event.new as { desktop_notifications?: boolean; notification_sounds?: boolean }
+        ++preferenceVersion
+        if (typeof settings.desktop_notifications === 'boolean') setNotifications(settings.desktop_notifications)
+        if (typeof settings.notification_sounds === 'boolean') setNotificationSounds(settings.notification_sounds)
+      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'member_presence' }, event => {
         const row = event.new as Presence
         if (row.user_id) setPresence(current => ({ ...current, [row.user_id]: row.active_until }))
@@ -167,6 +190,7 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme, invit
       .subscribe(statusValue => { if (!active) return; setRealtimeState(statusValue); if (statusValue === 'SUBSCRIBED') reconnect() })
     updateDirectory()
     void fetchPresence()
+    void fetchPreferences()
     heartbeat()
     const interval = window.setInterval(heartbeat, 45000)
     const activityTimer = window.setInterval(() => setTime(Date.now()), 15000)
@@ -177,6 +201,7 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme, invit
     document.addEventListener('visibilitychange', status)
     return () => {
       active = false
+      sound.close()
       void supabase.removeChannel(channel)
       window.clearInterval(interval)
       window.clearInterval(activityTimer)
@@ -224,6 +249,7 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme, invit
     void rpc('indicate_typing', { room: currentId, parent }).catch(() => {})
   }
   const markRead = useCallback((message: Message) => {
+    if (!activeNow()) return
     if (readThrough.current[message.conversation_id] >= message.created_at) return
     readThrough.current[message.conversation_id] = message.created_at
     void rpc('mark_read', { room: message.conversation_id, through_message: message.id }).then(refreshSummaries).catch(() => {
@@ -474,7 +500,7 @@ export function Workspace({ userId, role, initialSpace, dark, toggleTheme, invit
       </form>
     </Modal>}
     {dialog === 'new' && <NewChat newSpace={() => setDialog('new-space')} people={Object.values(profiles).filter(profile => profile.id !== userId)} close={() => setDialog('')} start={startChat} />}
-    {dialog === 'profile' && me && <AccountSettings profile={me} notifications={notifications} setNotifications={setNotifications} refresh={refresh} close={() => setDialog('')} />}
+    {dialog === 'profile' && me && <AccountSettings profile={me} notifications={notifications} setNotifications={setNotifications} notificationSounds={notificationSounds} setNotificationSounds={setNotificationSounds} refresh={refresh} close={() => setDialog('')} />}
     {dialog === 'admin' && role === 'admin' && <Admin userId={userId} rooms={rooms} spaces={spaces} members={members} profiles={profiles} close={() => setDialog('')} refresh={refresh} reloadSettings={reloadSettings} />}
     {dialog === 'files' && current && <FilePanel key={current.id} room={current.id} close={() => setDialog('')} open={setViewer} report={report} />}
     {dialog === 'members' && current && <Modal title={roomTitle(current) + ' members'} close={() => setDialog('')}>
@@ -521,13 +547,18 @@ function NewChat({ people, close, start, newSpace }: { people: Profile[]; close:
   </form></Modal>
 }
 
-function AccountSettings({ profile, notifications, setNotifications, refresh, close }: { profile: Profile; notifications: boolean; setNotifications: (value: boolean) => void; refresh: () => Promise<void>; close: () => void }) {
+function AccountSettings({ profile, notifications, setNotifications, notificationSounds, setNotificationSounds, refresh, close }: {
+  profile: Profile; notifications: boolean; setNotifications: (value: boolean) => void
+  notificationSounds: boolean | null; setNotificationSounds: (value: boolean) => void
+  refresh: () => Promise<void>; close: () => void
+}) {
   const [name, setName] = useState(profile.display_name)
   const [message, setMessage] = useState(profile.status)
   const [availability, setAvailability] = useState(profile.availability)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [busy, setBusy] = useState(false)
+  const [savingSounds, setSavingSounds] = useState(false)
   const file = useRef<HTMLInputElement>(null)
   const upload = async (image: File) => {
     setBusy(true); setError(''); setSuccess('')
@@ -547,6 +578,17 @@ function AccountSettings({ profile, notifications, setNotifications, refresh, cl
     <label>Display name<input required maxLength={60} value={name} onChange={event => setName(event.target.value)} /></label>
     <label>Custom status<input maxLength={100} value={message} onChange={event => setMessage(event.target.value)} placeholder="Share what you’re up to" /></label>
     <label>Availability<select value={availability} onChange={event => setAvailability(event.target.value as Availability)}>{Object.entries(availabilityLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+    <label className="check-line"><input type="checkbox" checked={notificationSounds ?? true} disabled={savingSounds || notificationSounds === null} onChange={async event => {
+      const checked = event.target.checked
+      setSavingSounds(true)
+      setError('')
+      setNotificationSounds(checked)
+      try { await rpc('set_notification_sounds', { enabled: checked }) }
+      catch (failure) {
+        setNotificationSounds(!checked)
+        setError(errorText(failure))
+      } finally { setSavingSounds(false) }
+    }} /> Notification sounds</label>
     <label className="check-line"><input type="checkbox" checked={notifications} onChange={async event => {
       const checked = event.target.checked
       try {

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { resolve, extname } from 'node:path'
 import { test, expect } from '@playwright/test'
+import { emojiChoices } from '../../src/emoji.ts'
 
 const appOrigin = 'http://localhost:4173'
 const buildPath = resolve('node_modules/.cache/jewgle-browser')
@@ -43,7 +44,7 @@ const entry = (id, body, sender = me, parent = null, room = general) => ({
 })
 const fixtureUser = { id: me, aud: 'authenticated', role: 'authenticated', app_metadata: { provider: 'google' }, user_metadata: {} }
 
-async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin', failFirstUpload = false, failFirstInvitation = false, invitationStatus = 'accepted', ownsSpace = true, spaceRole = 'member', failFirstSend = false, beforeSend, inbox = [], redirectJoin = false, oauth = false, existingChats = false } = {}) {
+async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin', failFirstUpload = false, failFirstInvitation = false, invitationStatus = 'accepted', ownsSpace = true, spaceRole = 'member', failFirstSend = false, beforeSend, inbox = [], redirectJoin = false, oauth = false, existingChats = false, unreadState = false, mutedRooms = [], soundPreference = true } = {}) {
   const spaces = emptySpaces ? [] : [
     { id: general, name: 'Photo club', icon: '#aura', description: '', join_by_default: false },
     { id: projects, name: 'Planning', icon: '👨‍👩‍👧‍👦', description: '', join_by_default: false },
@@ -64,20 +65,34 @@ async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin
   for (const room of chats) for (const user_id of room.kind === 'direct' ? [me, member] : [me, member, third]) {
     roomMembers.push({ conversation_id: room.id, user_id, removed_at: null, muted: false, pinned: false, space_role: 'member' })
   }
+  for (const membership of roomMembers) if (membership.user_id === me && mutedRooms.includes(membership.conversation_id)) membership.muted = true
+  const readState = new Map()
+  const reactions = []
   const people = [{ id: me, display_name: 'Sam Lee' }, { id: member, display_name: 'Maya Chen' }, { id: third, display_name: 'Ari Kim' }]
   const archived = new Set()
   const messages = [entry(welcome, 'Weekend photo walk?', member)]
   if (existingChats) messages.push(entry(crypto.randomUUID(), 'Old direct history', member, null, initialDM),
     entry(crypto.randomUUID(), 'Old group history', member, null, legacyGroup))
   const files = []
+  if (unreadState) messages.push(entry(crypto.randomUUID(), '**Historical bold**', member, null, projects))
   const requests = []
   const listeners = new Map()
   function publish(table, record, type = 'UPDATE') {
     for (const { changes, send } of listeners.values()) {
       const ids = changes.filter(item => item.table === table && (item.event === '*' || item.event === type)
-        && (!item.filter || item.filter === 'conversation_id=eq.' + record.conversation_id)).map(item => item.id)
+        && (!item.filter || item.filter === 'conversation_id=eq.' + record.conversation_id || item.filter === 'user_id=eq.' + record.user_id)).map(item => item.id)
       if (ids.length) send('postgres_changes', { ids, data: { type, table, schema: 'public', record, old_record: {}, columns: [], commit_timestamp: now() } })
     }
+  }
+  requests.incoming = (room, sender = member, id = crypto.randomUUID(), type = 'INSERT') => {
+    const message = entry(id, 'Incoming ' + id, sender, null, room)
+    if (type === 'INSERT' && !messages.some(item => item.id === id)) messages.push(message)
+    publish('messages', message, type)
+    return id
+  }
+  requests.read = room => {
+    readState.set(room, now())
+    publish('message_reads', { conversation_id: room, user_id: me })
   }
   requests.renameSpace = name => {
     spaces[0].name = name
@@ -109,7 +124,7 @@ async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin
     const cleanPaths = { '/': '/index.html', '/join': '/index.html', '/auth/callback': '/index.html', '/privacy': '/privacy.html', '/terms': '/terms.html' }
     const pathname = cleanPaths[url.pathname] ?? url.pathname
     const file = resolve(buildPath, '.' + pathname)
-    const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.webmanifest': 'application/manifest+json', '.png': 'image/png' }
+    const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.wav': 'audio/wav' }
     if (!file.startsWith(buildPath + '/')) return route.abort()
     const body = await readFile(file).catch(() => null)
     return body ? route.fulfill({ body, contentType: types[extname(file)] ?? 'application/octet-stream' }) : route.fulfill({ status: 404 })
@@ -181,6 +196,28 @@ async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin
       requests.push({ name: path, args })
       if (path === 'membership') return reply(membership)
       if (path === 'space_member_candidates') return reply(people)
+      if (path === 'set_notification_sounds') {
+        soundPreference = args.enabled
+        publish('user_settings', { user_id: me, notification_sounds: soundPreference, desktop_notifications: false })
+        return reply(null)
+      }
+      if (path === 'conversation_preferences') {
+        const member = roomMembers.find(item => item.conversation_id === args.room && item.user_id === me)
+        if (typeof args.mute === 'boolean') member.muted = args.mute
+        publish('conversation_members', member)
+        return reply(null)
+      }
+      if (path === 'mark_read' && unreadState) {
+        const stamp = messages.find(item => item.id === args.through_message)?.created_at
+        if (stamp && stamp > (readState.get(args.room) ?? '')) readState.set(args.room, stamp)
+        return reply(null)
+      }
+      if (path === 'set_reaction') {
+        const found = reactions.find(item => item.message_id === args.message && item.emoji === args.symbol)
+        if (found) found.active = args.enabled
+        else reactions.push({ message_id: args.message, user_id: me, emoji: args.symbol, active: args.enabled })
+        return reply(null)
+      }
       if (path === 'create_space') {
         const id = crypto.randomUUID()
         owners.set(id, me)
@@ -285,7 +322,15 @@ async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin
         if (invitationStatus === 'accepted' && membership === 'invite') membership = 'member'
         return reply({ status: invitationStatus, space_id: projects, role: membership })
       }
-      if (path === 'room_summary') return reply([{ conversation_id: general, unread: 0, read_at: now(), last_message: now() }])
+      if (path === 'room_summary') {
+        if (!unreadState) return reply([{ conversation_id: general, unread: 0, read_at: now(), last_message: now() }])
+        return reply([...spaces, ...chats].map(({ id }) => {
+          const roomMessages = messages.filter(item => item.conversation_id === id && !item.parent_id && !item.deleted_at)
+          const read_at = readState.get(id) ?? null
+          return { conversation_id: id, unread: roomMessages.filter(item => item.sender_id !== me && (!read_at || item.created_at > read_at)).length,
+            read_at, last_message: roomMessages.at(-1)?.created_at ?? null }
+        }))
+      }
       return reply(null)
     }
     if (path === 'conversations') return reply([...spaces.map(space => ({ id: space.id, kind: 'space', title: space.name, created_by: owners.get(space.id), deleted_at: null, archived_at: archived.has(space.id) ? now() : null })), ...chats])
@@ -295,7 +340,8 @@ async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin
     if (path === 'app_settings') return reply({ registrations_open: true, image_bytes: 5242880, file_bytes: 10485760, video_bytes: 26214400,
       attachments_per_message: 5, storage_budget: 891289600, allowed_extensions: ['png', 'gif', 'webp', 'txt', 'pdf'] })
     if (path === 'message_attachments') return reply(files.filter(file => file.message_id))
-    if (path === 'user_settings') return reply({ desktop_notifications: false })
+    if (path === 'message_reactions') return reply(reactions.filter(item => item.active))
+    if (path === 'user_settings') return reply({ desktop_notifications: false, notification_sounds: soundPreference })
     return reply([])
   })
   if (signedIn) await page.addInitScript(session => {
@@ -881,4 +927,188 @@ test('regular members see role pills without controls in dark mode', async ({ pa
   await expect(dialog.getByText('Owner', { exact: true })).toBeVisible()
   await expect(dialog.getByRole('button', { name: / role: / })).toHaveCount(0)
   await expect(dialog.getByRole('button', { name: /Options for/ })).toHaveCount(0)
+})
+
+async function mockAudio(page, blocked = false) {
+  await page.addInitScript(blocked => {
+    const stats = { blocked, starts: 0, resumes: 0 }
+    globalThis.testAudio = stats
+    globalThis.AudioContext = class {
+      state = 'suspended'
+      destination = {}
+      async resume() {
+        stats.resumes++
+        if (stats.blocked) throw new Error('Autoplay not allowed')
+        this.state = 'running'
+      }
+      async decodeAudioData() { return {} }
+      createBufferSource() { return { connect() {}, disconnect() {}, start() { stats.starts++ } } }
+      async close() { this.state = 'closed' }
+    }
+  }, blocked)
+}
+
+const favicon = page => page.locator('#workspace-favicon')
+const soundCount = page => page.evaluate(() => globalThis.testAudio.starts)
+const summaryCount = requests => requests.filter(row => row.name === 'room_summary').length
+
+test('simulated audio waits for a permitted gesture and filters historical, muted, own, edited and duplicate messages', async ({ page }) => {
+  await mockAudio(page, true)
+  const requests = await setup(page, true, { existingChats: true, unreadState: true, mutedRooms: [general, initialDM] })
+  await page.addInitScript(() => {
+    Object.defineProperty(globalThis.document, 'hidden', { get: () => true })
+    globalThis.document.hasFocus = () => false
+  })
+  await page.goto(appOrigin)
+  await expect(favicon(page)).toHaveAttribute('href', '/jewgle-unread.png')
+  expect(await soundCount(page)).toBe(0)
+  const settings = page.getByRole('button', { name: 'Account settings' })
+  await settings.click()
+  const dialog = page.getByRole('dialog', { name: 'Account settings' })
+  await expect(dialog.getByLabel('Notification sounds')).toBeChecked()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  let previous = summaryCount(requests)
+  requests.incoming(projects)
+  await expect.poll(() => summaryCount(requests)).toBeGreaterThan(previous)
+  expect(await soundCount(page)).toBe(0)
+  await page.evaluate(() => { globalThis.testAudio.blocked = false })
+  await settings.click()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  previous = summaryCount(requests)
+  requests.incoming(general)
+  requests.incoming(initialDM)
+  requests.incoming(projects, me)
+  requests.incoming(projects, member, crypto.randomUUID(), 'UPDATE')
+  requests.incoming(projects, member, crypto.randomUUID(), 'DELETE')
+  await expect.poll(() => summaryCount(requests)).toBeGreaterThan(previous)
+  expect(await soundCount(page)).toBe(0)
+  const fresh = requests.incoming(projects)
+  await expect.poll(() => soundCount(page)).toBe(1)
+  previous = summaryCount(requests)
+  requests.incoming(projects, member, fresh)
+  requests.incoming(projects)
+  await expect.poll(() => summaryCount(requests)).toBeGreaterThan(previous)
+  expect(await soundCount(page)).toBe(1)
+
+  await settings.click()
+  await dialog.getByLabel('Notification sounds').uncheck()
+  await expect(dialog.getByLabel('Notification sounds')).toBeEnabled()
+  expect(requests.find(row => row.name === 'set_notification_sounds').args).toEqual({ enabled: false })
+  await page.reload()
+  await settings.click()
+  await expect(dialog.getByLabel('Notification sounds')).not.toBeChecked()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  previous = summaryCount(requests)
+  requests.incoming(projects)
+  await expect.poll(() => summaryCount(requests)).toBeGreaterThan(previous)
+  expect(await soundCount(page)).toBe(0)
+  expect(requests.filter(row => row.name === 'mark_read')).toHaveLength(0)
+})
+
+test('same-browser tabs deduplicate simulated audio with shared message claims', async ({ page, context }) => {
+  const second = await context.newPage()
+  await mockAudio(page)
+  await mockAudio(second)
+  const [firstEvents, secondEvents] = await Promise.all([
+    setup(page, true, { existingChats: true }), setup(second, true, { existingChats: true }),
+  ])
+  await Promise.all([page.goto(appOrigin), second.goto(appOrigin)])
+  for (const tab of [page, second]) {
+    await tab.getByRole('button', { name: 'Account settings' }).click()
+    await tab.getByRole('dialog', { name: 'Account settings' }).getByRole('button', { name: 'Close', exact: true }).click()
+  }
+  const id = firstEvents.incoming(initialDM)
+  secondEvents.incoming(initialDM, member, id)
+  await expect.poll(async () => (await soundCount(page)) + (await soundCount(second))).toBe(1)
+})
+
+test('the real Chromium Web Audio engine plays decoded samples from the bundled chime', async ({ page }) => {
+  await page.addInitScript(() => {
+    const create = globalThis.AudioContext.prototype.createBufferSource
+    globalThis.AudioContext.prototype.createBufferSource = function () {
+      const source = create.call(this)
+      const start = source.start.bind(source)
+      const analyser = this.createAnalyser()
+      analyser.fftSize = 1024
+      source.connect(analyser)
+      analyser.connect(this.destination)
+      source.start = () => {
+        start()
+        const samples = new Float32Array(analyser.fftSize)
+        const timer = globalThis.setInterval(() => {
+          analyser.getFloatTimeDomainData(samples)
+          if (samples.some(sample => Math.abs(sample) > .01)) globalThis.renderedNotificationSound = true
+        }, 12)
+        source.addEventListener('ended', () => { globalThis.clearInterval(timer); analyser.disconnect() })
+      }
+      return source
+    }
+  })
+  const requests = await setup(page)
+  await page.goto(appOrigin)
+  const loadedAudio = page.waitForResponse('**/message-chime.wav')
+  await page.getByRole('button', { name: 'Account settings' }).click()
+  await loadedAudio
+  await page.getByRole('dialog', { name: 'Account settings' }).getByRole('button', { name: 'Close', exact: true }).click()
+  requests.incoming(projects)
+  await expect.poll(() => page.evaluate(() => globalThis.renderedNotificationSound)).toBe(true)
+})
+
+test('favicon initializes and clears from read state while muted conversations retain their unread count', async ({ page }) => {
+  const requests = await setup(page, true, { existingChats: true, unreadState: true, mutedRooms: [initialDM, legacyGroup] })
+  await page.addInitScript(() => {
+    Object.defineProperty(globalThis.document, 'hidden', { get: () => true })
+    globalThis.document.hasFocus = () => false
+  })
+  await page.goto(appOrigin)
+  await expect(favicon(page)).toHaveAttribute('href', '/jewgle-unread.png')
+  requests.incoming(general)
+  await expect(page.getByRole('button', { name: /Photo club, [12] unread/ })).toBeVisible()
+  requests.read(projects)
+  await expect(page.getByRole('button', { name: 'Planning', exact: true })).toBeVisible()
+  await expect(favicon(page)).toHaveAttribute('href', '/jewgle-unread.png')
+  requests.read(general)
+  await expect(favicon(page)).toHaveAttribute('href', '/jewgle.png')
+  await expect(page.getByRole('button', { name: 'Maya Chen, 1 unread', exact: true })).toBeVisible()
+  requests.incoming(projects)
+  await expect(favicon(page)).toHaveAttribute('href', '/jewgle-unread.png')
+  await page.getByRole('button', { name: 'Account menu' }).click()
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page.getByRole('button', { name: 'Sign in with Google' })).toBeVisible()
+  await expect(favicon(page)).toHaveAttribute('href', '/jewgle.png')
+})
+
+test('the full emoji palette inserts at the cursor and reactions keep historical bold rendering', async ({ page }) => {
+  const requests = await setup(page, true, { unreadState: true })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(appOrigin)
+  await page.getByRole('button', { name: /Planning/ }).click()
+  await expect(page.locator('article strong')).toHaveText('Historical bold')
+  await expect(page.getByRole('button', { name: 'Bold', exact: true })).toHaveCount(0)
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true })
+  await composer.fill('a z')
+  await composer.evaluate(node => node.setSelectionRange(1, 1))
+  const picker = page.getByRole('group', { name: 'Emoji picker' })
+  for (const [index, [, name]] of emojiChoices.entries()) {
+    await page.getByRole('button', { name: 'Insert emoji' }).click()
+    if (index === 0) {
+      await expect(picker.getByRole('button')).toHaveCount(50)
+      const bounds = await picker.boundingBox()
+      expect(bounds.x).toBeGreaterThanOrEqual(0)
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(390)
+      expect(bounds.y + bounds.height).toBeLessThanOrEqual(844)
+    }
+    await picker.getByRole('button', { name, exact: true }).click()
+    await expect(composer).toBeFocused()
+  }
+  await expect(composer).toHaveValue('a' + emojiChoices.map(([symbol]) => symbol).join('') + ' z')
+  const historical = page.getByRole('article').filter({ hasText: 'Historical bold' })
+  await historical.hover()
+  await historical.getByRole('button', { name: 'Add reaction' }).click()
+  const reactions = page.getByRole('group', { name: 'Emoji reactions' })
+  await expect(reactions.getByRole('button')).toHaveCount(50)
+  await reactions.getByRole('button', { name: 'Moai' }).click()
+  await expect.poll(() => requests.filter(row => row.name === 'set_reaction').length).toBe(1)
+  await expect(historical.getByRole('button', { name: '🗿 1 reactions' })).toBeVisible()
+  expect(requests.find(row => row.name === 'set_reaction').args.symbol).toBe('🗿')
 })

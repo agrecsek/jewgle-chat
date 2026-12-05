@@ -125,7 +125,7 @@ img { max-inline-size: 100%; }
 .status-dot.away,.presence.away { background: #e2a13e; }.status-dot.dnd,.presence.dnd { background: #dc6575; }.status-dot.offline,.presence.offline { background: #818fa3; }
 .account-trigger { display: grid; place-items: center; border: 0; padding: 3px; border-radius: 50%; color: var(--ink); background: transparent; }
 .account-trigger:hover { background: var(--hover); }
-.account-control,.room-options,.emoji-wrapper { position: relative; }
+.account-control,.room-options { position: relative; }
 .popover { min-width: 183px; position: absolute; right: 0; top: calc(100% + 7px); z-index: 8; background: var(--paper); border: 1px solid var(--line); padding: 5px; border-radius: 11px; box-shadow: 0 10px 25px var(--shadow); }
 .popover > button { width: 100%; display: flex; align-items: center; gap: 9px; text-align: left; white-space: nowrap; color: var(--ink); background: transparent; border: 0; border-radius: 7px; min-height: 34px; padding: 6px 8px; font-size: .84rem; }
 .popover > button:hover { background: var(--hover); }
@@ -214,9 +214,6 @@ img { max-inline-size: 100%; }
 .message-actions .icon-button { min-width: 28px; width: 28px; height: 27px; border-radius: 6px; }
 .message-row:hover .message-actions,.message-row:focus-within .message-actions,.message-actions.open { opacity: 1; pointer-events: auto; }
 .message-menu { right: 0; z-index: 9; }.own .message-menu { right: auto; left: 0; }
-.emoji-menu { position: absolute; z-index: 7; display: grid; grid-template-columns: repeat(5, 32px); padding: 5px; gap: 2px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); box-shadow: 0 10px 25px var(--shadow); }
-.emoji-menu button { display: grid; place-items: center; min-height: 30px; border: 0; border-radius: 5px; background: transparent; font-size: 1.1rem; }
-.emoji-menu button:hover { background: var(--hover); }
 .reactions { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0; }
 .reactions > button { display: flex; align-items: center; height: 25px; padding: 0 6px; font-size: .77rem; border: 1px solid var(--line); border-radius: 16px; color: var(--ink); background: var(--paper); }
 .reactions > button.picked { border-color: var(--primary); background: var(--selected); }
@@ -244,12 +241,11 @@ img { max-inline-size: 100%; }
 .composer textarea { display: block; min-height: 47px; max-height: 175px; width: 100%; resize: vertical; border: 0; background: transparent; padding: 10px 12px 1px; outline: none; line-height: 1.35; font-size: .925rem; }
 .composer-tools { min-height: 39px; display: flex; align-items: center; gap: 2px; padding: 0 7px 6px; }
 .composer-tools .icon-button { width: 32px; min-width: 32px; height: 32px; padding: 2px; }
-.composer-tools .camera-button { display: none; }.bold-button { font-weight: 780; }
+.composer-tools .camera-button { display: none; }
 .composer-spacer { flex: 1; }
 .send-button { min-height: 32px; display: flex; align-items: center; gap: 7px; padding: 4px 10px; color: var(--on-primary); font-size: .82rem; font-weight: 640; background: var(--primary); border: 0; border-radius: 8px; }
 .send-button:hover:not(:disabled) { background: var(--primary-hover); }
 .send-button:disabled { background: var(--soft); color: var(--faint); opacity: 1; }
-.emoji-wrapper .emoji-menu { bottom: calc(100% + 6px); left: 0; }
 .mention-menu { display: grid; position: absolute; left: 6px; bottom: calc(100% + 4px); min-width: 180px; max-width: 97%; padding: 5px; gap: 3px; background: var(--paper); border: 1px solid var(--line); border-radius: 10px; z-index: 6; box-shadow: 0 7px 18px var(--shadow); }
 .mention-menu button { display: flex; align-items: center; width: 100%; padding: 5px; gap: 6px; border: 0; border-radius: 5px; background: none; text-align: left; font-size: .85rem; }
 .mention-menu button:hover { background: var(--hover); }
@@ -428,3 +424,6 @@ button.space-role-pill:hover, .space-role-pill[aria-expanded='true'] { backgroun
 .dm-context-trigger.icon-button { width: 27px; min-width: 27px; height: 30px; }
 .sidebar-collapsed .dm-context-trigger.icon-button { width: 19px; min-width: 19px; margin-left: -5px; }
 .direct-system-message { white-space: normal; text-align: center; }
+
+.top-popup.emoji-grid:popover-open { display: grid; pointer-events: auto; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 2px; width: min(282px, calc(100vw - 16px)); max-height: min(270px, 55dvh); }
+.emoji-grid > button { display: grid; place-items: center; min-height: 32px; padding: 1px; font-size: 1.15rem; }

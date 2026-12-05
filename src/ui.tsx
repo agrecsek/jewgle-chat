@@ -57,11 +57,15 @@ export function Empty({ icon, title, description }: { icon: ReactNode; title: st
   return <div className="empty"><span className="empty-icon">{icon}</span><h3>{title}</h3>{description && <p>{description}</p>}</div>
 }
 
-export function PopupMenu({ label, className = '', children, trigger }: {
+export function PopupMenu({ label, className = '', children, trigger, panelClassName = '', panelLabel, preferAbove, disabled }: {
   label: string
   className?: string
   children: ReactNode
   trigger: ReactNode
+  panelClassName?: string
+  panelLabel?: string
+  preferAbove?: boolean
+  disabled?: boolean
 }) {
   const button = useRef<HTMLButtonElement>(null)
   const menu = useRef<HTMLDivElement>(null)
@@ -75,12 +79,15 @@ export function PopupMenu({ label, className = '', children, trigger }: {
     const rect = anchor.getBoundingClientRect()
     const { width, height } = popup.getBoundingClientRect()
     popup.style.left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width)) + 'px'
-    popup.style.top = Math.max(8, rect.bottom + height + 8 <= window.innerHeight ? rect.bottom + 4 : rect.top - height - 4) + 'px'
+    const fitsAbove = rect.top - height >= 12
+    const fitsBelow = rect.bottom + height + 12 <= window.innerHeight
+    const top = (preferAbove && fitsAbove) || !fitsBelow ? rect.top - height - 4 : rect.bottom + 4
+    popup.style.top = Math.max(8, Math.min(top, window.innerHeight - height - 8)) + 'px'
   }
   return <>
-    <button className={className} ref={button} type="button" aria-label={label} aria-expanded={open}
+    <button className={className} ref={button} type="button" disabled={disabled} aria-label={label} title={label} aria-expanded={open}
       onClick={toggle}>{trigger}</button>
-    <div className="top-popup popover" ref={menu} popover="auto" onToggle={event => setOpen(event.currentTarget.matches(':popover-open'))}
+    <div className={'top-popup popover ' + panelClassName} role={panelLabel ? 'group' : undefined} aria-label={panelLabel} ref={menu} popover="auto" onToggle={event => setOpen(event.currentTarget.matches(':popover-open'))}
       onClick={event => {
         if (!(event.target instanceof Element) || !event.target.closest('button')) return
         event.currentTarget.hidePopover()

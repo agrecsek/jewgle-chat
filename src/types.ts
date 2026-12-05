@@ -16,7 +16,6 @@ export type Attachment = { id: string; object_path: string; filename: string; ca
 export type AppSettings = { registrations_open: boolean; image_bytes: number; file_bytes: number; video_bytes: number; attachments_per_message: number; storage_budget: number; allowed_extensions: string[] }
 export type Invite = { id: string; created_at: string; expires_at: string; max_uses: number; uses: number; revoked_at: string | null }
 export type AdminMember = Profile & { role: Role; disabled_at: string | null; last_seen: string | null; created_at: string }
-export const emoji = ['👍', '❤️', '😂', '🎉', '😮', '😢', '🔥', '👀', '🙌', '✨']
 export const availabilityLabels: Record<Availability, string> = { online: 'Online', away: 'Away', offline: 'Offline', dnd: 'Do not disturb' }
 export const bytesLabel = (bytes: number) => bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : bytes >= 1024 ? Math.round(bytes / 1024) + ' KB' : bytes + ' B'
 export const clock = (stamp: string) => new Date(stamp).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
