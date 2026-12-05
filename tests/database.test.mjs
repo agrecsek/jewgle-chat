@@ -29,7 +29,7 @@ async function setupDatabase(t, upgrade = true) {
     create publication supabase_realtime;
   `)
   for (const file of (await readdir(migrations)).sort()) {
-    if (!file.endsWith('_space_roles_quoted_replies.sql') && !file.endsWith('_space_email_invitations.sql') && (upgrade || !file.endsWith('_member_spaces.sql'))) await db.exec(await readFile(new URL(file, migrations), 'utf8'))
+    if (!file.endsWith('_direct_leaving_and_invitation_inbox.sql') && !file.endsWith('_space_roles_quoted_replies.sql') && !file.endsWith('_space_email_invitations.sql') && (upgrade || !file.endsWith('_member_spaces.sql'))) await db.exec(await readFile(new URL(file, migrations), 'utf8'))
   }
   return db
 }
@@ -588,4 +588,103 @@ test('space roles, leaving, realtime details and private quote references upgrad
   assert.deepEqual(await as('alice','select conversation_id from conversation_members where user_id=$1 and removed_at is null',[accounts.alice]),[{ conversation_id: adminTarget }])
   await lifecycle('admin','delete',adminTarget)
   assert.ok(await value('select deleted_at from conversations where id=$1',[adminTarget]))
+})
+
+test('DM departures, group conversion and the verified-email inbox enforce upgrade boundaries', async t => {
+  const db = await setupDatabase(t)
+  const rows = async (sql, args = []) => (await db.query(sql, args)).rows
+  const first = async (sql,args = []) => Object.values((await rows(sql,args))[0])[0]
+  const as = async (who, sql, args = []) => {
+    await rows("select set_config('request.jwt.claim.sub',$1,false)", [accounts[who] ?? ''])
+    await db.exec('set role ' + (who ? 'authenticated' : 'anon'))
+    try { return await rows(sql,args) } finally { await db.exec('reset role') }
+  }
+  const value = async (who, sql,args = []) => Object.values((await as(who,sql,args))[0])[0]
+  for (const [name,id] of Object.entries(accounts)) {
+    const email = name === 'charlie' ? 'external@outlook.com' : name + '@example.test'
+    await rows('insert into auth.users values($1,now(),$2)',[id,email])
+    await rows("insert into auth.identities values($1,'google',$2,$3)",[id,'google-' + name,JSON.stringify({ name,email,email_verified:name!=='unverified' })])
+  }
+  await rows('select private.bootstrap_admin($1)',[accounts.admin])
+  for (const who of ['alice','bob']) await rows("select private.enroll($1,'member')",[accounts[who]])
+  const initial = await value('alice','select start_conversation($1)',[[accounts.bob]])
+  const group = await value('alice',"select start_conversation($1,'Prior chat')",[[accounts.bob,accounts.admin]])
+  const msg = await value('alice',"select (send_message(gen_random_uuid(),$1,'Old DM')).id",[initial])
+  const groupMsg = await value('bob',"select (send_message(gen_random_uuid(),$1,'Old group')).id",[group])
+  const attachment = (await rows("select * from reserve_upload($1,$2,'history.png',120)",[accounts.alice,initial]))[0]
+  await rows("insert into storage.objects values('jewgle-media',$1,'{\"size\":120,\"mimetype\":\"image/png\"}')",[attachment.object_path])
+  assert.ok(await first('select confirm_media_upload($1,$2)',[accounts.alice,attachment.id]))
+  await as('alice',"select send_message(gen_random_uuid(),$1,'',null,$2)",[initial,[attachment.id]])
+  const space = await value('alice',"select create_space('Invited space','#','',false)")
+  const another = await value('bob',"select create_space('Another space','#','',false)")
+  for (const filename of ['202612040002_space_email_invitations.sql','202612040003_space_roles_quoted_replies.sql']) {
+    await db.exec(await readFile(new URL(filename,migrations),'utf8'))
+  }
+  const prepare = (who, room, email) => first('select prepare_space_email_invite($1,$2,$3)',[accounts[who],room,email])
+  const pending = await prepare('alice',space,'external@outlook.com')
+  const second = await prepare('bob',another,'external@outlook.com')
+  const other = await prepare('bob',another,'outsider@example.test')
+  const expired = await prepare('alice',space,'expired@example.test')
+  const revoked = await prepare('alice',space,'banned@example.test')
+  await rows("update private.space_email_invitations set expires_at=now()-interval '1 minute' where id=$1",[expired.id])
+  await as('alice','select revoke_space_email_invite($1,$2)',[space,revoked.id])
+  await db.exec(await readFile(new URL('202612050001_direct_leaving_and_invitation_inbox.sql',migrations),'utf8'))
+
+  assert.equal(await value('alice','select start_conversation($1)',[[accounts.bob]]),initial)
+  await assert.rejects(as('alice','select start_conversation($1)',[[accounts.bob,accounts.admin]]),/Choose one recipient/)
+  await assert.rejects(as('alice',"select start_conversation($1,'Group')",[[accounts.bob]]),/Choose one recipient/)
+  await assert.rejects(as('alice','select start_conversation($1)',[[accounts.alice]]),/active member/)
+  await assert.rejects(as('alice','select leave_direct_conversation($1)',[group]),/unavailable/)
+  await assert.rejects(as('admin','select leave_direct_conversation($1)',[initial]),/unavailable/)
+  await as('alice','select leave_direct_conversation($1)',[initial])
+  assert.deepEqual(await as('alice','select id from messages where conversation_id=$1',[initial]),[])
+  assert.equal(await value('bob','select body from messages where id=$1',[msg]),'Old DM')
+  assert.ok(await value('bob','select left_at from conversation_members where conversation_id=$1 and user_id=$2',[initial,accounts.alice]))
+  assert.equal(await value('bob','select count(*)::int from storage.objects where name=$1',[attachment.object_path]),1)
+  assert.equal(await value('alice','select count(*)::int from storage.objects where name=$1',[attachment.object_path]),0)
+  await assert.rejects(as('bob',"select send_message(gen_random_uuid(),$1,'Closed')",[initial]),/unavailable/)
+  const fresh = await value('bob','select start_conversation($1)',[[accounts.alice]])
+  assert.notEqual(fresh,initial)
+  assert.equal(await first('select count(*)::int from conversation_members where conversation_id=$1',[fresh]),2)
+  assert.deepEqual(await as('alice','select * from message_page($1)',[fresh]),[])
+  await as('bob','select leave_direct_conversation($1)',[initial])
+  assert.ok(await first('select deleted_at from conversations where id=$1',[initial]))
+  assert.equal(await first('select count(*)::int from messages where conversation_id=$1',[initial]),2)
+  assert.equal(await first('select count(*)::int from storage.objects where name=$1',[attachment.object_path]),1)
+  assert.deepEqual(await as('bob','select * from message_page($1)',[initial]),[])
+  assert.equal(await value('alice','select membership()'),'member')
+
+  assert.equal(await value('bob','select kind from conversations where id=$1',[group]),'group')
+  await assert.rejects(as('bob',"select convert_group_to_space($1,'Converted')",[group]),/group creator/)
+  assert.equal(await value('alice',"select convert_group_to_space($1,'Converted')",[group]),group)
+  assert.equal(await value('bob','select name from spaces where id=$1',[group]),'Converted')
+  assert.equal(await value('bob','select body from messages where id=$1',[groupMsg]),'Old group')
+  assert.equal(await value('bob','select count(*)::int from conversation_members where conversation_id=$1',[group]),3)
+
+  const inbox = who => as(who,'select * from my_space_email_invitations()')
+  const token = (who,raw) => value(who,'select accept_space_email_invite($1)',[raw])
+  const respond = (who,id,decline = false) => value(who,'select respond_to_space_email_invite($1,$2)',[id,decline])
+  const pendingRows = await inbox('charlie')
+  assert.deepEqual(new Set(pendingRows.map(item => item.id)),new Set([pending.id,second.id]))
+  assert.deepEqual(Object.keys(pendingRows[0]).sort(),['expires_at','id','inviter','space_name'])
+  assert.equal((await inbox('outsider'))[0].id,other.id)
+  assert.deepEqual(await inbox('unverified'),[])
+  assert.deepEqual(await inbox('expired'),[])
+  await assert.rejects(inbox(''),/permission denied/)
+  assert.equal((await respond('outsider',pending.id)).status,'invalid_token')
+  assert.equal((await token('outsider',pending.token)).status,'wrong_account')
+  assert.equal((await token('expired',expired.token)).status,'expired')
+  assert.equal((await token('banned',revoked.token)).status,'revoked')
+  assert.equal((await token('charlie','bad')).status,'invalid_token')
+  assert.equal((await respond('charlie',second.id,true)).status,'declined')
+  assert.equal((await token('charlie',second.token)).status,'declined')
+  assert.equal(await value('charlie','select membership()'),'invite')
+  assert.deepEqual(await respond('charlie',pending.id),{ status:'accepted',space_id:space,role:'member' })
+  assert.equal((await token('charlie',pending.token)).status,'already_accepted')
+  assert.equal(await value('charlie','select membership()'),'member')
+  assert.deepEqual(await as('charlie','select id from spaces'),[{id:space}])
+  assert.deepEqual(await token('outsider',other.token),{ status:'accepted',space_id:another,role:'member' })
+  const activeMember = await prepare('bob',another,'alice@example.test')
+  assert.equal((await inbox('alice'))[0].id,activeMember.id)
+  assert.equal((await respond('alice',activeMember.id)).status,'accepted')
 })

@@ -79,8 +79,11 @@ test('live local Supabase Auth, PostgreSQL, Realtime, Edge upload and private St
   assert.equal((await expected(charlie.client.rpc('accept_space_email_invite', { token: aliceInvite.token }))).status, 'wrong_account')
   assert.equal((await expected(alice.client.rpc('accept_space_email_invite', { token: aliceInvite.token }))).status, 'accepted')
   const recipientInvite = await invite(bob)
-  const results = await Promise.all([bob, bob].map(account => expected(account.client.rpc('accept_space_email_invite', { token: recipientInvite.token }))))
-  assert.deepEqual(results.map(item => item.status).sort(), ['accepted', 'unavailable'])
+  const results = await Promise.all([
+    expected(bob.client.rpc('accept_space_email_invite', { token: recipientInvite.token })),
+    expected(bob.client.rpc('respond_to_space_email_invite', { invite: recipientInvite.id })),
+  ])
+  assert.deepEqual(results.map(item => item.status).sort(), ['accepted', 'already_accepted'])
   const reader = bob
   const rejected = charlie
   assert.equal(await expected(reader.client.rpc('membership')), 'member')
@@ -130,7 +133,9 @@ test('live local Supabase Auth, PostgreSQL, Realtime, Edge upload and private St
     assert.ok((await account.client.storage.from('jewgle-media').download(mediaKey)).error, 'An out-of-room caller cannot fetch a known file path')
   }
   assert.equal((await expected(reader.client.rpc('media_page', { room: privateRoom, category_value: 'image' })))[0].caption, 'Local live integration')
-  const group = await expected(admin.client.rpc('start_conversation', { recipient_ids: [alice.id, reader.id], group_title: 'Storage test group' }))
+  // Pre-upgrade groups remain available for storage checks.
+  const group = (await db.query("insert into conversations(kind,title,created_by) values('group','Storage test group',$1) returning id", [admin.id])).rows[0].id
+  await db.query('insert into conversation_members(conversation_id,user_id) select $1,unnest($2::uuid[])', [group, [admin.id, alice.id, reader.id]])
   const direct = await expected(admin.client.rpc('start_conversation', { recipient_ids: [alice.id], group_title: null }))
   await checkStorageApi({
     operator, admin, member: alice, outsider, space: general, group, direct,

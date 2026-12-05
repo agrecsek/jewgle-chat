@@ -7,16 +7,17 @@ export function useDirectory() {
   const [profiles, setProfiles] = useState<Record<string, Profile>>({})
   const [spaces, setSpaces] = useState<Record<string, Space>>({})
   const [members, setMembers] = useState<Member[]>([])
+  const [departures, setDepartures] = useState<Member[]>([])
   const [summaries, setSummaries] = useState<Record<string, Summary>>({})
   const [loaded, setLoaded] = useState(false)
   const run = useRef(0)
   const refresh = useCallback(async () => {
     const sequence = ++run.current
     const [c, p, s, m, summary] = await Promise.all([
-      supabase.from('conversations').select('id,kind,title,created_by,archived_at,deleted_at').is('deleted_at', null),
+      supabase.from('conversations').select('id,kind,title,created_by,archived_at,deleted_at,direct_closed_at').is('deleted_at', null),
       supabase.from('profiles').select('*'),
       supabase.from('spaces').select('*'),
-      supabase.from('conversation_members').select('conversation_id,user_id,removed_at,muted,pinned,space_role').is('removed_at', null),
+      supabase.from('conversation_members').select('conversation_id,user_id,removed_at,left_at,muted,pinned,space_role').or('removed_at.is.null,left_at.not.is.null'),
       rpc<Summary[]>('room_summary'),
     ])
     if (c.error || p.error || s.error || m.error) throw c.error || p.error || s.error || m.error
@@ -24,7 +25,8 @@ export function useDirectory() {
     setRooms(c.data as Room[])
     setProfiles(Object.fromEntries((p.data as Profile[]).map(profile => [profile.id, profile])))
     setSpaces(Object.fromEntries((s.data as Space[]).map(space => [space.id, space])))
-    setMembers(m.data as Member[])
+    setMembers((m.data as Member[]).filter(member => !member.removed_at))
+    setDepartures((m.data as Member[]).filter(member => member.left_at))
     setSummaries(Object.fromEntries(summary.map(item => [item.conversation_id, item])))
     setLoaded(true)
   }, [])
@@ -32,7 +34,7 @@ export function useDirectory() {
     const summary = await rpc<Summary[]>('room_summary')
     setSummaries(Object.fromEntries(summary.map(item => [item.conversation_id, item])))
   }, [])
-  return { rooms, profiles, spaces, members, summaries, loaded, refresh, refreshSummaries }
+  return { rooms, profiles, spaces, members, departures, summaries, loaded, refresh, refreshSummaries }
 }
 
 const merge = (previous: Message[], next: Message[]) => {

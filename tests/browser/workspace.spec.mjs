@@ -30,6 +30,12 @@ const general = '41739cd3-fc88-4bd8-b486-9295b9f3a768'
 const projects = '8188a3e9-42a0-4a05-bca0-3e6db9c1636d'
 const welcome = 'f2d8de00-3927-4437-a7df-d0e5d41d8570'
 const invitationToken = 'a'.repeat(64)
+const legacyGroup = '16554573-99b1-4a4d-8c8f-746d85e0b29f'
+const initialDM = '1210dd80-5137-4419-bf2c-e6a33f8c81ab'
+const inboxFixture = [
+  { id: 'pending-a', space_name: 'Photo club', inviter: 'Maya Chen', expires_at: '2026-12-20T00:00:00Z' },
+  { id: 'pending-b', space_name: 'Planning', inviter: 'Ari Kim', expires_at: '2026-12-21T00:00:00Z' },
+]
 const now = () => new Date().toISOString()
 const entry = (id, body, sender = me, parent = null, room = general) => ({
   id, conversation_id: room, parent_id: parent, sender_id: sender, body,
@@ -37,19 +43,32 @@ const entry = (id, body, sender = me, parent = null, room = general) => ({
 })
 const fixtureUser = { id: me, aud: 'authenticated', role: 'authenticated', app_metadata: { provider: 'google' }, user_metadata: {} }
 
-async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin', failFirstUpload = false, failFirstInvitation = false, invitationStatus = 'accepted', ownsSpace = true, spaceRole = 'member', failFirstSend = false, beforeSend } = {}) {
+async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin', failFirstUpload = false, failFirstInvitation = false, invitationStatus = 'accepted', ownsSpace = true, spaceRole = 'member', failFirstSend = false, beforeSend, inbox = [], redirectJoin = false, oauth = false, existingChats = false } = {}) {
   const spaces = emptySpaces ? [] : [
     { id: general, name: 'Photo club', icon: '#aura', description: '', join_by_default: false },
     { id: projects, name: 'Planning', icon: '👨‍👩‍👧‍👦', description: '', join_by_default: false },
   ]
   const owners = new Map(spaces.map(space => [space.id, ownsSpace ? me : member]))
-  const chats = []
+  let membership = role
+  const pending = [...inbox]
+  const payload = Buffer.from(JSON.stringify({ sub: me, exp: Math.floor(Date.now() / 1000) + 3600, role: 'authenticated' })).toString('base64url')
+  const session = { access_token: 'eyJhbGciOiJIUzI1NiJ9.' + payload + '.test', refresh_token: 'fixture-session',
+    user: fixtureUser, expires_at: Math.floor(Date.now() / 1000) + 3600, expires_in: 3600, token_type: 'bearer' }
+  const chats = existingChats ? [
+    { id: initialDM, kind: 'direct', title: null, created_by: me, archived_at: null, deleted_at: null },
+    { id: legacyGroup, kind: 'group', title: 'Old group', created_by: me, archived_at: null, deleted_at: null },
+  ] : []
   const roomMembers = spaces.flatMap(space => [me, member].map(user_id => ({
     conversation_id: space.id, user_id, removed_at: null, muted: false, pinned: false, space_role: user_id === me ? spaceRole : 'member',
   })))
+  for (const room of chats) for (const user_id of room.kind === 'direct' ? [me, member] : [me, member, third]) {
+    roomMembers.push({ conversation_id: room.id, user_id, removed_at: null, muted: false, pinned: false, space_role: 'member' })
+  }
   const people = [{ id: me, display_name: 'Sam Lee' }, { id: member, display_name: 'Maya Chen' }, { id: third, display_name: 'Ari Kim' }]
   const archived = new Set()
   const messages = [entry(welcome, 'Weekend photo walk?', member)]
+  if (existingChats) messages.push(entry(crypto.randomUUID(), 'Old direct history', member, null, initialDM),
+    entry(crypto.randomUUID(), 'Old group history', member, null, legacyGroup))
   const files = []
   const requests = []
   const listeners = new Map()
@@ -69,12 +88,24 @@ async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin
     membership.removed_at = now()
     publish('conversation_members', membership)
   }
+  function leaveDirect(room, user) {
+    const chat = chats.find(item => item.id === room)
+    const row = roomMembers.find(item => item.conversation_id === room && item.user_id === user)
+    row.removed_at = row.left_at = now()
+    chat.direct_closed_at = now()
+    publish('conversation_members', row)
+    publish('conversations', chat)
+  }
+  requests.otherParticipantLeaves = () => leaveDirect(initialDM, member)
   let failSend = failFirstSend
   let failInvitation = failFirstInvitation
   const invitations = []
   let failUpload = failFirstUpload
   await page.route(appOrigin + '/**', async route => {
     const url = new URL(route.request().url())
+    if (redirectJoin && ['/join', '/auth/callback'].includes(url.pathname)) {
+      return route.fulfill({ status: 308, headers: { Location: '/' + url.search } })
+    }
     const cleanPaths = { '/': '/index.html', '/join': '/index.html', '/auth/callback': '/index.html', '/privacy': '/privacy.html', '/terms': '/terms.html' }
     const pathname = cleanPaths[url.pathname] ?? url.pathname
     const file = resolve(buildPath, '.' + pathname)
@@ -135,11 +166,20 @@ async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin
       files.push(file)
       return reply(file)
     }
+    if (oauth && path === 'authorize') {
+      const callback = new URL(url.searchParams.get('redirect_to'))
+      callback.searchParams.set('code', 'fixture-pkce')
+      return route.fulfill({ status: 302, headers: { ...cors, Location: callback.href } })
+    }
+    if (oauth && path === 'token') {
+      requests.push({ name: 'exchange_pkce', args: request.postDataJSON() })
+      return reply(session)
+    }
     if (url.pathname.startsWith('/auth/')) return reply(fixtureUser)
     if (url.pathname.includes('/rpc/')) {
       const args = request.postDataJSON()
       requests.push({ name: path, args })
-      if (path === 'membership') return reply(role)
+      if (path === 'membership') return reply(membership)
       if (path === 'space_member_candidates') return reply(people)
       if (path === 'create_space') {
         const id = crypto.randomUUID()
@@ -148,9 +188,19 @@ async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin
         for (const user_id of [me, ...args.initial_members]) roomMembers.push({ conversation_id: id, user_id, removed_at: null, muted: false, pinned: false, space_role: 'member' })
         return reply(id)
       }
+      if (path === 'leave_direct_conversation') {
+        leaveDirect(args.room, me)
+        return reply(null)
+      }
+      if (path === 'convert_group_to_space') {
+        const chat = chats.splice(chats.findIndex(item => item.id === args.room), 1)[0]
+        spaces.push({ id: chat.id, name: args.space_name, icon: '#', description: '', join_by_default: false })
+        owners.set(chat.id, chat.created_by)
+        return reply(chat.id)
+      }
       if (path === 'start_conversation') {
         const id = crypto.randomUUID()
-        chats.push({ id, kind: args.recipient_ids.length === 1 ? 'direct' : 'group', title: args.group_title, created_by: me, archived_at: null, deleted_at: null })
+        chats.push({ id, kind: 'direct', title: null, created_by: me, archived_at: null, deleted_at: null })
         for (const user_id of [me, ...args.recipient_ids]) roomMembers.push({ conversation_id: id, user_id, removed_at: null, muted: false, pinned: false })
         return reply(id)
       }
@@ -222,29 +272,35 @@ async function setup(page, signedIn = true, { emptySpaces = false, role = 'admin
         invitations.find(invitation => invitation.id === args.invite).status = 'revoked'
         return reply(true)
       }
-      if (path === 'accept_space_email_invite') return reply({ status: invitationStatus, space_id: projects, role })
+      if (path === 'my_space_email_invitations') return reply(pending)
+      if (path === 'respond_to_space_email_invite') {
+        const index = pending.findIndex(item => item.id === args.invite)
+        if (index === -1) return reply({ status: 'invalid_token' })
+        const [chosen] = pending.splice(index, 1)
+        if (args.decline) return reply({ status: 'declined' })
+        if (membership === 'invite') membership = 'member'
+        return reply({ status: 'accepted', role: membership, space_id: chosen.space_name === 'Planning' ? projects : general })
+      }
+      if (path === 'accept_space_email_invite') {
+        if (invitationStatus === 'accepted' && membership === 'invite') membership = 'member'
+        return reply({ status: invitationStatus, space_id: projects, role: membership })
+      }
       if (path === 'room_summary') return reply([{ conversation_id: general, unread: 0, read_at: now(), last_message: now() }])
       return reply(null)
     }
     if (path === 'conversations') return reply([...spaces.map(space => ({ id: space.id, kind: 'space', title: space.name, created_by: owners.get(space.id), deleted_at: null, archived_at: archived.has(space.id) ? now() : null })), ...chats])
     if (path === 'spaces') return reply(spaces)
     if (path === 'profiles') return reply(people.map(person => ({ ...person, status: '', availability: 'online', avatar_url: null, avatar_path: null })))
-    if (path === 'conversation_members') return reply(roomMembers.filter(item => !item.removed_at))
+    if (path === 'conversation_members') return reply(roomMembers.filter(item => !item.removed_at || item.left_at))
     if (path === 'app_settings') return reply({ registrations_open: true, image_bytes: 5242880, file_bytes: 10485760, video_bytes: 26214400,
       attachments_per_message: 5, storage_budget: 891289600, allowed_extensions: ['png', 'gif', 'webp', 'txt', 'pdf'] })
     if (path === 'message_attachments') return reply(files.filter(file => file.message_id))
     if (path === 'user_settings') return reply({ desktop_notifications: false })
     return reply([])
   })
-  if (signedIn) {
-    const payload = Buffer.from(JSON.stringify({ sub: me, exp: Math.floor(Date.now() / 1000) + 3600, role: 'authenticated' })).toString('base64url')
-    await page.addInitScript(({ fixtureUser, payload }) => {
-      localStorage.setItem('sb-fixture-auth-token', JSON.stringify({
-        access_token: 'eyJhbGciOiJIUzI1NiJ9.' + payload + '.test', refresh_token: 'fixture-session',
-        user: fixtureUser, expires_at: Math.floor(Date.now() / 1000) + 3600, token_type: 'bearer',
-      }))
-    }, { fixtureUser, payload })
-  }
+  if (signedIn) await page.addInitScript(session => {
+    localStorage.setItem('sb-fixture-auth-token', JSON.stringify(session))
+  }, session)
   return requests
 }
 
@@ -444,7 +500,7 @@ test('a regular member creates and manages the first space from an empty workspa
   await page.getByRole('button', { name: 'Conversation settings' }).click()
   await page.getByRole('button', { name: 'Manage space', exact: true }).click()
   const manage = page.getByRole('dialog', { name: 'Manage space' })
-  await expect(manage.getByText('Owner', { exact: true })).toBeVisible()
+  await expect(manage.locator('.space-role-pill').getByText('Owner', { exact: true })).toBeVisible()
   await manage.getByLabel('Name', { exact: true }).fill('Weekend trails')
   await manage.getByRole('button', { name: 'Save space' }).click()
   await expect(manage.getByText('Space saved.')).toBeVisible()
@@ -490,13 +546,19 @@ test('owner can manage roles and transfer before leaving, while a manager cannot
   const manage = page.getByRole('dialog', { name: 'Manage space' })
   const maya = manage.getByRole('listitem').filter({ hasText: 'Maya Chen' })
   await expect(maya.locator('.avatar')).toBeVisible()
-  await expect(maya.getByText('Member', { exact: true })).toBeVisible()
-  await maya.getByLabel('Manage Maya Chen').selectOption('manager')
-  await expect(maya.getByText('Manager', { exact: true })).toBeVisible()
-  await maya.getByLabel('Manage Maya Chen').selectOption('owner')
+  await expect(maya.getByRole('button', { name: 'Maya Chen role: Member' })).toBeVisible()
+  const memberPill = maya.getByRole('button', { name: 'Maya Chen role: Member' })
+  await memberPill.click()
+  await expect(page.getByRole('button', { name: 'Member', exact: true })).toHaveAttribute('aria-current', 'true')
+  const radius = await memberPill.evaluate(node => globalThis.getComputedStyle(node).borderRadius)
+  expect(radius).toBe('999px')
+  await page.getByRole('button', { name: 'Manager', exact: true }).click()
+  await expect(maya.getByRole('button', { name: 'Maya Chen role: Manager' })).toBeVisible()
+  await maya.getByRole('button', { name: 'Maya Chen role: Manager' }).click()
+  await page.getByRole('button', { name: 'Owner', exact: true }).click()
   await manage.getByRole('button', { name: 'Confirm', exact: true }).click()
-  await expect(maya.getByText('Owner', { exact: true })).toBeVisible()
-  await expect(manage.getByText('Manager', { exact: true })).toBeVisible()
+  await expect(maya.locator('.space-role-pill').getByText('Owner', { exact: true })).toBeVisible()
+  await expect(manage.locator('.space-role-pill').getByText('Manager', { exact: true })).toBeVisible()
   await expect(manage.getByRole('button', { name: 'Delete space' })).toHaveCount(0)
   await expect(manage.getByRole('button', { name: 'Add people' })).toBeVisible()
   await manage.getByRole('button', { name: 'Close', exact: true }).click()
@@ -535,8 +597,8 @@ test('regular member can edit details and receives realtime changes and access r
   await expect(page.getByRole('region', { name: 'Planning' })).toBeVisible()
 })
 
-test('new chat creates real spaces and keeps direct and group chats under Direct messages', async ({ page }) => {
-  const requests = await setup(page, true, { role: 'member', emptySpaces: true })
+test('New chat allows one direct recipient and real spaces while preserving and converting old groups', async ({ page }) => {
+  const requests = await setup(page, true, { role: 'member', emptySpaces: true, existingChats: true })
   await page.goto(appOrigin)
   const nav = page.getByRole('navigation', { name: 'Workspace navigation' })
   const start = page.locator('.sidebar-top').getByRole('button', { name: 'New chat', exact: true })
@@ -547,38 +609,26 @@ test('new chat creates real spaces and keeps direct and group chats under Direct
   await create.getByLabel('Name', { exact: true }).fill('An actual space')
   await create.getByRole('button', { name: 'Create space' }).click()
   await expect(nav.getByRole('button', { name: 'An actual space' })).toBeVisible()
+  await start.click()
+  await chat.getByRole('radio', { name: 'Maya Chen' }).check()
+  await chat.getByRole('radio', { name: 'Ari Kim' }).check()
+  await expect(chat.getByRole('radio', { name: 'Maya Chen' })).not.toBeChecked()
+  await expect(chat.getByLabel('Group name')).toHaveCount(0)
+  await chat.getByRole('button', { name: 'Start conversation' }).click()
+  await expect(nav.getByRole('button', { name: 'Ari Kim', exact: true })).toBeVisible()
+  expect(requests.find(call => call.name === 'start_conversation').args.recipient_ids).toEqual([third])
+
+  await nav.getByRole('button', { name: 'Old group', exact: true }).click()
+  await expect(page.getByText('Old group history')).toBeVisible()
+  await page.getByRole('button', { name: 'Conversation settings' }).click()
+  await page.getByRole('button', { name: 'Convert to space' }).click()
+  const conversion = page.getByRole('dialog', { name: 'Convert to space' })
+  await conversion.getByLabel('Space name').fill('Converted group')
+  await conversion.getByRole('button', { name: 'Confirm conversion' }).click()
+  await expect(nav.getByRole('button', { name: 'Converted group' })).toBeVisible()
+  await expect(page.getByText('Old group history')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Add people' })).toBeVisible()
-  await start.click()
-  await chat.getByLabel('Maya Chen').check()
-  await chat.getByRole('button', { name: 'Start conversation' }).click()
-  await expect(nav.getByRole('button', { name: 'Maya Chen' })).toBeVisible()
-  const composer = page.getByRole('textbox', { name: 'Message', exact: true })
-  async function sendQuote(original, reply) {
-    await composer.fill(original)
-    await composer.press('Enter')
-    const article = page.getByRole('article').filter({ hasText: original })
-    await article.hover()
-    await article.getByRole('button', { name: 'Quote in reply' }).click()
-    await composer.fill(reply)
-    await composer.press('Enter')
-    await expect(page.getByRole('article').filter({ hasText: reply }).getByRole('button', { name: 'Jump to quoted message' })).toBeVisible()
-  }
-  await sendQuote('Private DM original', 'Private DM quote')
-  await start.click()
-  await chat.getByLabel('Maya Chen').check()
-  await chat.getByLabel('Ari Kim').check()
-  await chat.getByLabel('Group name').fill('Lunch group')
-  await chat.getByRole('button', { name: 'Start conversation' }).click()
-  await expect(nav.getByRole('button', { name: 'Lunch group' })).toBeVisible()
-  await sendQuote('Group DM original', 'Group DM quote')
-  await nav.getByRole('button', { name: 'Spaces', exact: true }).click()
-  await expect(nav.getByRole('button', { name: 'An actual space' })).toHaveCount(0)
-  await expect(nav.getByRole('button', { name: 'Maya Chen' })).toBeVisible()
-  await expect(nav.getByRole('button', { name: 'Lunch group' })).toBeVisible()
-  await nav.getByRole('button', { name: 'Direct messages', exact: true }).click()
-  await expect(nav.getByRole('button', { name: 'Lunch group' })).toHaveCount(0)
-  expect(requests.filter(item => item.name === 'create_space')).toHaveLength(1)
-  expect(requests.filter(item => item.name === 'start_conversation').map(item => item.args.recipient_ids.length)).toEqual([1, 2])
+  expect(requests.find(call => call.name === 'convert_group_to_space').args.room).toBe(legacyGroup)
 })
 
 test('custom text and multi-codepoint emoji stay in square space icons in both themes and responsive navigation', async ({ page }) => {
@@ -726,4 +776,109 @@ test('tapping Send for an attachment on mobile does not open the keyboard', asyn
   await page.getByRole('button', { name: 'Send message' }).click()
   await expect(page.getByRole('button', { name: 'Preview mobile.png' })).toBeVisible()
   await expect(page.getByRole('textbox', { name: 'Message', exact: true })).not.toBeFocused()
+})
+
+test('a forwarded Cloudflare fragment survives a simulated Google PKCE sign-in for a new member', async ({ page }) => {
+  const requests = await setup(page, false, { role: 'invite', redirectJoin: true, oauth: true })
+  await page.goto(appOrigin + '/join#invite=' + invitationToken)
+  await expect(page).toHaveURL(appOrigin + '/')
+  await expect(page.getByRole('heading', { name: 'You’re invited.' })).toBeVisible()
+  await page.getByRole('button', { name: 'Sign in with Google' }).click()
+  await expect(page.getByRole('region', { name: 'Planning' })).toBeVisible()
+  await expect(page).toHaveURL(appOrigin + '/?space=' + projects)
+  expect(requests.find(item => item.name === 'exchange_pkce').args.auth_code).toBe('fixture-pkce')
+  expect(requests.find(item => item.name === 'accept_space_email_invite').args.token).toBe(invitationToken)
+})
+
+test('an existing session can redeem a redirected link or open another invite fragment in the same tab', async ({ page }) => {
+  const requests = await setup(page, true, { role: 'member', redirectJoin: true })
+  await page.goto(appOrigin + '/')
+  await expect(page.getByRole('region', { name: 'Photo club' })).toBeVisible()
+  await page.goto(appOrigin + '/join#invite=' + invitationToken)
+  await expect(page.getByRole('region', { name: 'Planning' })).toBeVisible()
+  await expect(page).toHaveURL(appOrigin + '/?space=' + projects)
+  expect(requests.filter(item => item.name === 'accept_space_email_invite')).toHaveLength(1)
+  const secondToken = 'b'.repeat(64)
+  await page.evaluate(token => { globalThis.location.hash = 'invite=' + token }, secondToken)
+  await expect.poll(() => requests.filter(item => item.name === 'accept_space_email_invite').map(item => item.args.token)).toEqual([invitationToken, secondToken])
+  await expect(page).toHaveURL(appOrigin + '/?space=' + projects)
+})
+
+test('direct sign-in shows multiple verified invitations and supports decline and join', async ({ page }) => {
+  const requests = await setup(page, true, { role: 'invite', inbox: inboxFixture })
+  await page.goto(appOrigin)
+  await expect(page.getByRole('heading', { name: 'Your invitations' })).toBeVisible()
+  const list = page.getByRole('list', { name: 'Pending space invitations' })
+  await expect(list.getByRole('listitem')).toHaveCount(2)
+  await list.getByRole('listitem').filter({ hasText: 'Photo club' }).getByRole('button', { name: 'Decline invitation' }).click()
+  await expect(list.getByRole('listitem')).toHaveCount(1)
+  await expect(list.getByText('Ari Kim', { exact: false })).toBeVisible()
+  await list.getByRole('button', { name: 'Join space' }).click()
+  await expect(page.getByRole('region', { name: 'Planning' })).toBeVisible()
+  expect(requests.filter(item => item.name === 'respond_to_space_email_invite').map(item => item.args)).toEqual([
+    { invite: 'pending-a', decline: true }, { invite: 'pending-b', decline: false },
+  ])
+})
+
+test('active members can open pending invitations from the account menu', async ({ page }) => {
+  await setup(page, true, { role: 'member', inbox: [inboxFixture[1]] })
+  await page.goto(appOrigin)
+  await page.getByRole('button', { name: 'Account menu' }).click()
+  await page.getByRole('button', { name: 'Your invitations (1)' }).click()
+  const inbox = page.getByRole('dialog', { name: 'Your invitations' })
+  await inbox.getByRole('button', { name: 'Join space' }).click()
+  await expect(page.getByRole('region', { name: 'Planning' })).toBeVisible()
+  await expect(inbox).toHaveCount(0)
+})
+
+for (const [status, copy] of [['expired', 'This invitation has expired.'], ['revoked', 'This invitation was revoked.']]) {
+  test('invitation reports ' + status + ' and keeps account switching available', async ({ page }) => {
+    await setup(page, true, { role: 'invite', invitationStatus: status, redirectJoin: true })
+    await page.goto(appOrigin + '/join#invite=' + invitationToken)
+    await expect(page.getByRole('alert')).toContainText(copy)
+    await expect(page.getByRole('button', { name: 'Use a different Google account' })).toBeVisible()
+  })
+}
+
+test('DM departure preserves history for the remaining participant and both leave menus confirm', async ({ page }) => {
+  const requests = await setup(page, true, { role: 'member', existingChats: true })
+  await page.goto(appOrigin)
+  const nav = page.getByRole('navigation', { name: 'Workspace navigation' })
+  await nav.getByRole('button', { name: 'Maya Chen', exact: true }).click()
+  await expect(page.getByText('Old direct history')).toBeVisible()
+  await page.getByRole('button', { name: 'Conversation settings' }).click()
+  await expect(page.getByRole('button', { name: 'Delete conversation' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Leave conversation', exact: true }).click()
+  const confirmation = page.getByRole('dialog', { name: 'Leave conversation' })
+  await confirmation.getByRole('button', { name: 'Cancel' }).click()
+  await expect(confirmation).toHaveCount(0)
+
+  requests.otherParticipantLeaves()
+  await expect(page.getByText(/Maya Chen left the conversation/)).toBeVisible()
+  await expect(page.getByText('Old direct history')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Files and media' })).toBeVisible()
+  await nav.getByRole('button', { name: 'Maya Chen', exact: true }).click({ button: 'right' })
+  await page.getByRole('button', { name: 'Leave conversation', exact: true }).click()
+  await confirmation.getByRole('button', { name: 'Confirm leave' }).click()
+  await expect(nav.getByRole('button', { name: 'Maya Chen', exact: true })).toHaveCount(0)
+  expect(requests.find(item => item.name === 'leave_direct_conversation').args.room).toBe(initialDM)
+
+  await page.locator('.sidebar-top').getByRole('button', { name: 'New chat' }).click()
+  const chat = page.getByRole('dialog', { name: 'New chat' })
+  await chat.getByRole('radio', { name: 'Maya Chen' }).check()
+  await chat.getByRole('button', { name: 'Start conversation' }).click()
+  await expect(page.getByRole('region', { name: 'Maya Chen' })).toBeVisible()
+  await expect(page.getByText('Old direct history')).toHaveCount(0)
+})
+
+test('regular members see role pills without controls in dark mode', async ({ page }) => {
+  await setup(page, true, { role: 'member', ownsSpace: false })
+  await page.goto(appOrigin)
+  await page.getByRole('button', { name: 'Use dark mode' }).click()
+  await page.getByRole('button', { name: '2 members', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Photo club members' })
+  await expect(dialog.locator('.space-role-pill')).toHaveCount(2)
+  await expect(dialog.getByText('Owner', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: / role: / })).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: /Options for/ })).toHaveCount(0)
 })
